@@ -663,6 +663,9 @@ class CropperWindow(QMainWindow):
         if not item:
             return
         path = Path(item.data(Qt.ItemDataRole.UserRole))
+        removed = self.work_image(path)
+        if removed and removed.custom_crop and removed.crop:
+            self.pending_crops[path] = removed.crop
         self.items = [work_image for work_image in self.items if work_image.path != path]
         self._renumber_outputs()
         self._refresh_selected()
@@ -687,6 +690,7 @@ class CropperWindow(QMainWindow):
             work_image = self.work_image(self.current_path)
             if work_image:
                 work_image.crop = crop
+                work_image.custom_crop = True
             else:
                 self.pending_crops[self.current_path] = crop
             self._update_available_indicator(self.current_path)
