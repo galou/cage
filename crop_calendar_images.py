@@ -7,6 +7,7 @@ import argparse
 import csv
 from dataclasses import dataclass
 from datetime import date
+from fractions import Fraction
 import json
 from pathlib import Path
 import sys
@@ -18,6 +19,7 @@ from PyQt6.QtWidgets import (
     QApplication,
     QFileDialog,
     QHBoxLayout,
+    QInputDialog,
     QLabel,
     QListWidget,
     QListWidgetItem,
@@ -34,6 +36,44 @@ from PyQt6.QtWidgets import (
 IMAGE_EXTENSIONS = {".bmp", ".gif", ".jpeg", ".jpg", ".png", ".tif", ".tiff", ".webp"}
 TARGET_RATIO = 3 / 2
 WORK_VERSION = 1
+
+
+def parse_ratio(value: str) -> float:
+    """Parse a ratio such as ``3:2`` or ``1.5``."""
+    try:
+        if ":" in value:
+            width, height = value.split(":", 1)
+            ratio = float(width) / float(height)
+        else:
+            ratio = float(value)
+    except (ValueError, ZeroDivisionError) as error:
+        raise ValueError(f"invalid crop ratio: {value!r}") from error
+    if ratio <= 0:
+        raise ValueError(f"crop ratio must be positive: {value!r}")
+    return ratio
+
+
+def ratio_text(ratio: float) -> str:
+    fraction = Fraction(ratio).limit_denominator(100)
+    return f"{fraction.numerator}:{fraction.denominator}"
+
+
+def suggest_ratio(paths: list[Path]) -> float:
+    """Suggest the most common source-image aspect ratio."""
+    ratios: dict[tuple[int, int], int] = {}
+    for path in paths:
+        try:
+            with Image.open(path) as image:
+                width, height = ImageOps.exif_transpose(image).size
+        except (OSError, ValueError):
+            continue
+        fraction = Fraction(width, height).limit_denominator(20)
+        key = (fraction.numerator, fraction.denominator)
+        ratios[key] = ratios.get(key, 0) + 1
+    if not ratios:
+        return TARGET_RATIO
+    best = max(ratios, key=ratios.get)
+    return best[0] / best[1]
 
 
 def crop_box_for_drag(
@@ -153,12 +193,13 @@ class WorkImage:
     path: Path
     output_name: str
     crop: tuple[int, int, int, int] | None = None
+    custom_crop: bool = False
 
 
 class CropCanvas(QWidget):
     crop_changed = pyqtSignal(tuple)
 
-    def __init__(self) -> None:
+    def __init__(self, ratio: float = TARGET_RATIO) -> None:
         super().__init__()
         self.setMinimumSize(400, 300)
         self.setSizePolicy(
@@ -169,6 +210,7 @@ class CropCanvas(QWidget):
         self.image: Image.Image | None = None
         self.pixmap: QPixmap | None = None
         self.crop: tuple[int, int, int, int] | None = None
+        self.ratio = ratio
         self.zoom = 1.0
         self.image_rect = QRectF()
         self.drag_mode: str | None = None
@@ -186,6 +228,10 @@ class CropCanvas(QWidget):
         self.crop = crop
         self.zoom = 1.0
         self._fit_zoom()
+        self.update()
+
+    def set_ratio(self, ratio: float) -> None:
+        self.ratio = ratio
         self.update()
 
     def _fit_zoom(self) -> None:
@@ -300,7 +346,7 @@ class CropCanvas(QWidget):
                 self.image.size,
             )
         else:
-            crop = resize_crop(self.drag_crop, self.drag_mode, current, self.image.size)
+            crop = resize_crop(self.drag_crop, self.drag_mode, current, self.image.size, self.ratio)
         self.crop = crop
         self.crop_changed.emit(crop)
         self.update()
@@ -317,6 +363,7 @@ class CropperWindow(QMainWindow):
         output_dir: Path,
         week_codes: list[str],
         work_path: Path | None = None,
+        ratio: float = TARGET_RATIO,
     ) -> None:
         super().__init__()
         self.setWindowTitle("Calendar image cropper")
@@ -325,6 +372,7 @@ class CropperWindow(QMainWindow):
         self.output_dir = output_dir.resolve()
         self.week_codes = week_codes
         self.work_path = work_path
+        self.ratio = ratio
         self.extra_paths: list[Path] = []
         self.available_paths: list[Path] = []
         self.items: list[WorkImage] = []
@@ -346,6 +394,7 @@ class CropperWindow(QMainWindow):
             ("Add folders", self.add_folders),
             ("Add files", self.add_files),
             ("Output folder", self.choose_output_dir),
+            ("Crop ratio", self.choose_ratio),
             ("Load work", self.choose_load_work),
             ("Save work", self.choose_save_work),
             ("Save all", self.save_all),
@@ -357,13 +406,16 @@ class CropperWindow(QMainWindow):
         hint = QLabel("Wheel: zoom | Right-drag: move | Drag corners: resize")
         hint.setStyleSheet("color: #666;")
         toolbar.addWidget(hint)
+        self.ratio_label = QLabel()
+        toolbar.addWidget(self.ratio_label)
+        self._refresh_ratio_label()
 
         self.available_list = QListWidget()
         self.available_list.currentItemChanged.connect(self.available_selected)
         self.available_list.itemDoubleClicked.connect(lambda _item: self.add_selected())
         self.selected_list = QListWidget()
         self.selected_list.currentItemChanged.connect(self.selected_changed)
-        self.crop_canvas = CropCanvas()
+        self.crop_canvas = CropCanvas(self.ratio)
         self.crop_canvas.crop_changed.connect(self.crop_changed)
 
         available_panel = QWidget()
@@ -463,6 +515,52 @@ class CropperWindow(QMainWindow):
             self.output_dir = Path(folder).resolve()
             self.statusBar().showMessage(f"Output folder: {self.output_dir}", 5000)
 
+    def _refresh_ratio_label(self) -> None:
+        self.ratio_label.setText(f"Crop ratio: {ratio_text(self.ratio)}")
+
+    def choose_ratio(self) -> None:
+        value, accepted = QInputDialog.getText(
+            self,
+            "Crop ratio",
+            "Enter the crop ratio (for example 3:2):",
+            text=ratio_text(self.ratio),
+        )
+        if not accepted:
+            return
+        try:
+            ratio = parse_ratio(value)
+        except ValueError as error:
+            QMessageBox.warning(self, "Invalid crop ratio", str(error))
+            return
+        self.set_ratio(ratio)
+
+    def set_ratio(self, ratio: float, *, ask_before_reset: bool = True) -> bool:
+        if ratio == self.ratio:
+            return True
+        if ask_before_reset and self.has_custom_crops():
+            answer = QMessageBox.question(
+                self,
+                "Reset custom crops?",
+                "Changing the crop ratio requires resetting custom crop regions. Continue?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if answer != QMessageBox.StandardButton.Yes:
+                return False
+        self.ratio = ratio
+        self.crop_canvas.set_ratio(ratio)
+        self.pending_crops.clear()
+        for item in self.items:
+            item.custom_crop = False
+            item.crop = self._default_crop_for_path(item.path)
+        self._refresh_ratio_label()
+        if self.current_path:
+            self.show_path(self.current_path)
+        return True
+
+    def has_custom_crops(self) -> bool:
+        return any(item.custom_crop for item in self.items) or bool(self.pending_crops)
+
     def available_selected(self, current: QListWidgetItem | None, _previous) -> None:
         if current:
             self.show_path(Path(current.data(Qt.ItemDataRole.UserRole)))
@@ -483,7 +581,7 @@ class CropperWindow(QMainWindow):
         crop = (
             work_image.crop
             if work_image and work_image.crop
-            else self.pending_crops.get(path, self.default_crop(image))
+            else self.pending_crops.get(path, self.default_crop(image, self.ratio))
         )
         if work_image and work_image.crop is None:
             work_image.crop = crop
@@ -492,8 +590,19 @@ class CropperWindow(QMainWindow):
         self._select_path(self.selected_list, path)
 
     @staticmethod
-    def default_crop(image: Image.Image) -> tuple[int, int, int, int]:
-        return crop_box_for_drag((0, 0), image.size, image.size)
+    def default_crop(
+        image: Image.Image, ratio: float = TARGET_RATIO
+    ) -> tuple[int, int, int, int]:
+        return crop_box_for_drag((0, 0), image.size, image.size, ratio)
+
+    def _default_crop_for_path(self, path: Path) -> tuple[int, int, int, int]:
+        return self._default_crop_for_path_with_ratio(path, self.ratio)
+
+    def _default_crop_for_path_with_ratio(
+        self, path: Path, ratio: float
+    ) -> tuple[int, int, int, int]:
+        with Image.open(path) as source:
+            return self.default_crop(ImageOps.exif_transpose(source), ratio)
 
     def work_image(self, path: Path) -> WorkImage | None:
         return next((item for item in self.items if item.path == path), None)
@@ -512,9 +621,11 @@ class CropperWindow(QMainWindow):
         image = WorkImage(path, f"week-{self.week_codes[index]}.jpg")
         try:
             with Image.open(path) as source:
-                image.crop = self.pending_crops.pop(
-                    path, self.default_crop(ImageOps.exif_transpose(source))
+                pending_crop = self.pending_crops.pop(path, None)
+                image.crop = pending_crop or self.default_crop(
+                    ImageOps.exif_transpose(source), self.ratio
                 )
+                image.custom_crop = pending_crop is not None
         except OSError as error:
             QMessageBox.warning(self, "Cannot open image", f"{path}\n\n{error}")
             return
@@ -571,6 +682,7 @@ class CropperWindow(QMainWindow):
             return self.choose_save_work()
         state = {
             "version": WORK_VERSION,
+            "ratio": self.ratio,
             "input_dirs": [str(directory) for directory in self.input_dirs],
             "extra_paths": [str(path) for path in self.extra_paths],
             "pending_crops": {
@@ -583,6 +695,7 @@ class CropperWindow(QMainWindow):
                     "path": str(item.path),
                     "output_name": item.output_name,
                     "crop": list(item.crop) if item.crop else None,
+                    "custom_crop": item.custom_crop,
                 }
                 for item in self.items
             ],
@@ -596,24 +709,65 @@ class CropperWindow(QMainWindow):
             state = json.loads(path.read_text(encoding="utf-8"))
             if state.get("version") != WORK_VERSION:
                 raise ValueError(f"unsupported work version: {state.get('version')}")
-            self.input_dirs = [Path(directory).resolve() for directory in state["input_dirs"]]
-            self.output_dir = Path(state["output_dir"]).expanduser().resolve()
-            self.extra_paths = [
+            saved_ratio = parse_ratio(str(state.get("ratio", ratio_text(self.ratio))))
+            saved_input_dirs = [Path(directory).resolve() for directory in state["input_dirs"]]
+            saved_output_dir = Path(state["output_dir"]).expanduser().resolve()
+            saved_extra_paths = [
                 Path(path).expanduser().resolve() for path in state.get("extra_paths", [])
             ]
-            self.pending_crops = {
+            saved_pending_crops = {
                 Path(path).expanduser().resolve(): tuple(crop)
                 for path, crop in state.get("pending_crops", {}).items()
             }
-            self.week_codes = state.get("week_codes", self.week_codes)
-            self.items = [
+            saved_week_codes = state.get("week_codes", self.week_codes)
+            saved_items = [
                 WorkImage(
                     Path(item["path"]).expanduser().resolve(),
                     item["output_name"],
                     tuple(item["crop"]) if item.get("crop") else None,
+                    bool(item.get("custom_crop", False)),
                 )
                 for item in state["images"]
             ]
+            legacy_items = state.get("images", [])
+            if legacy_items and "custom_crop" not in legacy_items[0]:
+                for item in saved_items:
+                    if item.crop is None:
+                        continue
+                    try:
+                        item.custom_crop = item.crop != self._default_crop_for_path_with_ratio(
+                            item.path, saved_ratio
+                        )
+                    except OSError:
+                        item.custom_crop = True
+            has_custom = any(item.custom_crop for item in saved_items) or bool(saved_pending_crops)
+            if saved_ratio != self.ratio and has_custom:
+                answer = QMessageBox.question(
+                    self,
+                    "Reset custom crops?",
+                    (
+                        f"This project uses {ratio_text(saved_ratio)}, while the current ratio is "
+                        f"{ratio_text(self.ratio)}. Reset custom crops to load it?"
+                    ),
+                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                    QMessageBox.StandardButton.No,
+                )
+                if answer != QMessageBox.StandardButton.Yes:
+                    return
+            self.input_dirs = saved_input_dirs
+            self.output_dir = saved_output_dir
+            self.extra_paths = saved_extra_paths
+            self.pending_crops = saved_pending_crops
+            self.week_codes = saved_week_codes
+            if saved_ratio != self.ratio:
+                self.ratio = saved_ratio
+                self.crop_canvas.set_ratio(saved_ratio)
+                self._refresh_ratio_label()
+                self.pending_crops.clear()
+                for item in saved_items:
+                    item.custom_crop = False
+                    item.crop = None
+            self.items = saved_items
             self.work_path = path
             self._refresh_available()
             self._refresh_selected()
@@ -632,7 +786,7 @@ class CropperWindow(QMainWindow):
             for item in self.items:
                 with Image.open(item.path) as source:
                     image = ImageOps.exif_transpose(source)
-                    crop = item.crop or self.default_crop(image)
+                    crop = item.crop or self.default_crop(image, self.ratio)
                     image.crop(crop).convert("RGB").save(
                         self.output_dir / item.output_name, quality=95
                     )
@@ -649,6 +803,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--calendar-data", type=Path, help="calendar_data.csv defining week slots")
     parser.add_argument("--year", type=int, default=date.today().year, help="year when no CSV is given")
     parser.add_argument("--work", type=Path, help="load a saved work JSON file at startup")
+    parser.add_argument("--ratio", type=parse_ratio, help="crop ratio, for example 3:2")
     return parser.parse_args()
 
 
@@ -659,7 +814,20 @@ def main() -> None:
         raise SystemExit("none of the source paths are directories")
     week_codes = read_week_codes(args.calendar_data, args.year)
     app = QApplication(sys.argv)
-    window = CropperWindow(input_dirs, args.output, week_codes, args.work)
+    initial_ratio = args.ratio or suggest_ratio(image_paths(input_dirs))
+    if args.ratio is None:
+        value, accepted = QInputDialog.getText(
+            None,
+            "Crop ratio",
+            "Suggested crop ratio based on the input images (you can change it):",
+            text=ratio_text(initial_ratio),
+        )
+        if accepted:
+            try:
+                initial_ratio = parse_ratio(value)
+            except ValueError as error:
+                QMessageBox.warning(None, "Invalid crop ratio", str(error))
+    window = CropperWindow(input_dirs, args.output, week_codes, args.work, initial_ratio)
     window.show()
     raise SystemExit(app.exec())
 

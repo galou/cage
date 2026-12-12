@@ -1,9 +1,31 @@
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
 
-from crop_calendar_images import crop_box_for_drag, move_crop, resize_crop
+from PIL import Image
+
+from crop_calendar_images import (
+    crop_box_for_drag,
+    move_crop,
+    parse_ratio,
+    resize_crop,
+    suggest_ratio,
+)
 
 
 class CropBoxTests(unittest.TestCase):
+    def test_parse_ratio(self):
+        self.assertEqual(parse_ratio("3:2"), 1.5)
+        self.assertEqual(parse_ratio("1.5"), 1.5)
+
+    def test_suggest_ratio_uses_most_common_image_ratio(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            Image.new("RGB", (1200, 800)).save(root / "landscape-a.jpg")
+            Image.new("RGB", (900, 600)).save(root / "landscape-b.jpg")
+            Image.new("RGB", (800, 800)).save(root / "square.jpg")
+            self.assertEqual(suggest_ratio(list(root.iterdir())), 1.5)
+
     def test_crop_is_three_to_two_and_inside_image(self):
         box = crop_box_for_drag((0, 0), (1000, 1000), (1600, 1000))
         self.assertEqual(box, (0, 167, 1000, 833))

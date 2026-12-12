@@ -67,14 +67,25 @@ It provides three panes:
 - **Chosen pictures** assigns them, in order, to the week codes from
   ``calendar_data.csv`` and allows reordering.
 - **Crop preview** shows the selected input image.  Use the mouse wheel to
-  zoom, drag one of the four corners to resize the 3:2 crop, and right-drag
-  inside the crop to move it.
+  zoom, drag one of the four corners to resize the crop while preserving the
+  configured ratio, and right-drag inside the crop to move it.
 
 ``Save all`` writes ``week-YYYY-WW.jpg`` files to ``OUTPUT_DIR``.  The cropper
 does not modify originals.  ``Save work`` stores input folders, added files,
 the output folder, selected image paths, ordering, and crop rectangles in a
 JSON file.  ``Load work`` restores that state.  Without
 ``--calendar-data``, use ``--year`` to create 52 sequential weekly slots.
+
+The crop ratio can be supplied explicitly, for example
+``--ratio 3:2``.  If omitted, the application analyzes the input image
+dimensions, suggests the most common aspect ratio, and allows it to be
+overridden before editing.  The active ratio is shown in the toolbar and can
+also be changed there.
+
+Work files store the active ratio and whether each crop is custom.  When a
+work file uses another ratio, projects without custom crops are updated
+automatically.  Projects with custom crops ask whether those crops should be
+reset; declining leaves the current session unchanged.
 
 Data files
 ----------
