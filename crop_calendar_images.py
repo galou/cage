@@ -26,6 +26,7 @@ from PyQt6.QtWidgets import (
     QMainWindow,
     QMessageBox,
     QPushButton,
+    QStyle,
     QSplitter,
     QVBoxLayout,
     QWidget,
@@ -471,8 +472,28 @@ class CropperWindow(QMainWindow):
             item = QListWidgetItem(path.name)
             item.setToolTip(str(path))
             item.setData(Qt.ItemDataRole.UserRole, str(path))
+            self._set_available_indicator(item, path)
             self.available_list.addItem(item)
         self._select_path(self.available_list, current)
+
+    def _set_available_indicator(self, item: QListWidgetItem, path: Path) -> None:
+        work_image = self.work_image(path)
+        if work_image:
+            item.setIcon(self.style().standardIcon(QStyle.StandardPixmap.SP_DialogApplyButton))
+            item.setToolTip(f"{path}\nIncluded as {work_image.output_name}")
+        elif path in self.pending_crops:
+            item.setIcon(self.style().standardIcon(QStyle.StandardPixmap.SP_MessageBoxWarning))
+            item.setToolTip(f"{path}\nCrop edited but not included")
+        else:
+            item.setIcon(self.style().standardIcon(QStyle.StandardPixmap.SP_FileIcon))
+            item.setToolTip(str(path))
+
+    def _update_available_indicator(self, path: Path) -> None:
+        for index in range(self.available_list.count()):
+            item = self.available_list.item(index)
+            if Path(item.data(Qt.ItemDataRole.UserRole)) == path:
+                self._set_available_indicator(item, path)
+                return
 
     def _refresh_selected(self) -> None:
         current = self.current_path
@@ -587,7 +608,10 @@ class CropperWindow(QMainWindow):
             work_image.crop = crop
         self.crop_canvas.set_image(image, crop)
         self._select_path(self.available_list, path)
-        self._select_path(self.selected_list, path)
+        if work_image:
+            self._select_path(self.selected_list, path)
+        else:
+            self.selected_list.clearSelection()
 
     @staticmethod
     def default_crop(
@@ -631,6 +655,7 @@ class CropperWindow(QMainWindow):
             return
         self.items.append(image)
         self._refresh_selected()
+        self._update_available_indicator(path)
         self.show_path(path)
 
     def remove_selected(self) -> None:
@@ -641,6 +666,7 @@ class CropperWindow(QMainWindow):
         self.items = [work_image for work_image in self.items if work_image.path != path]
         self._renumber_outputs()
         self._refresh_selected()
+        self._update_available_indicator(path)
 
     def move_selected(self, direction: int) -> None:
         row = self.selected_list.currentRow()
@@ -663,6 +689,7 @@ class CropperWindow(QMainWindow):
                 work_image.crop = crop
             else:
                 self.pending_crops[self.current_path] = crop
+            self._update_available_indicator(self.current_path)
 
     def choose_load_work(self) -> None:
         path, _ = QFileDialog.getOpenFileName(self, "Load work", filter="JSON work files (*.json)")

@@ -63,7 +63,9 @@ small Tk/Pillow application is included for this step:
 It provides three panes:
 
 - **Available pictures** lists images recursively from ``SOURCE_DIR``.  More
-  folders or individual files can be added after startup.
+  folders or individual files can be added after startup.  A check icon marks
+  included pictures; a warning icon marks pictures with an edited crop that
+  have not yet been included.
 - **Chosen pictures** assigns them, in order, to the week codes from
   ``calendar_data.csv`` and allows reordering.
 - **Crop preview** shows the selected input image.  Use the mouse wheel to
