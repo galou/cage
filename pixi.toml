@@ -1,0 +1,27 @@
+[workspace]
+name = "cage"
+description = "Generate weekly photo calendars and printable booklet PDFs"
+channels = ["conda-forge"]
+platforms = ["linux-64"]
+
+[dependencies]
+python = ">=3.10,<3.14"
+tk = "*"
+cmake = ">=3.10"
+gawk = "*"
+poppler = "*"
+texlive-core = "*"
+
+[pypi-dependencies]
+calendra = "*"
+pillow = ">=10"
+pyqt6 = ">=6.6"
+
+[tasks]
+test = "python -m unittest discover -v"
+compile = "python -m py_compile crop_calendar_images.py csvcalendar.py generate_csv.py generate_holidays_cz.py generate_holidays_fr.py"
+crop-help = "python crop_calendar_images.py --help"
+
+# Inkscape, the inkscape_generator extension, and pdfjam are external
+# requirements of the full PDF pipeline.  They are not currently available
+# as Linux conda-forge dependencies and must be installed separately.

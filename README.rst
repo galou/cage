@@ -1,98 +1,161 @@
-h==================
+==================
 Calendar generator
 ==================
 
-Generate a calendar or any other book from templates.
+This project generates a weekly photo calendar (or another book) from SVG
+templates and CSV data.  The normal output is an A4 landscape PDF imposed as a
+booklet: print it duplex, cut each sheet down the middle, and bind the A5
+pages.
 
-Dependencies
+The repository contains the reusable calendar engine.  A real calendar project
+keeps its private photos, data files, and manually designed pages beside a
+small ``CMakeLists.txt`` that points back to this repository's ``cmake``
+directory and templates.
+
+Requirements
 ------------
 
-- cmake
-- inkscape with extension `inkscape_generator`_, a improved Python version of the original `bash version`_.
-- Python3
+- CMake
+- Python 3
+- Inkscape with the ``inkscape_generator``_ extension
+- ``pdfjam`` (from TeX Live) and its PDF utilities
 
 .. _`inkscape_generator`: https://github.com/galou/inkscape_generator
-.. _`bash version`: http://wiki.colivre.net/Aurium/InkscapeGenerator
 
+The image cropper additionally requires Pillow and PyQt6.  The included
+``pixi.toml`` installs these Python packages.
 
-Steps in a glance
------------------
+How the calendar is generated
+-----------------------------
 
-- Generate extra pages manually.
-- Generate the csv data with ``generate_csv.py`` to feed ``inkscape_generator``.
-- Generate the pages from templates and glue all pages with cmake.
+The pipeline has four independent inputs:
 
-Detailled steps
+1. ``generate_csv.py`` combines the year, birthdays, holidays, moon phases,
+   namedays, and month translations into one row per week.
+2. Each row contains a ``code`` such as ``2024-01`` and the page numbers used
+   by the SVG generator.
+3. The photo for a code is named ``week-CODE.jpg`` and is referenced by the
+   image element in ``template-odd-fr.svg``.  The current templates expect
+   landscape photos with a 3:2 ratio (15:10).
+4. CMake runs the Inkscape generator for the weekly pages and ``pdfjam`` first
+   creates a single-page PDF and then imposes the pages as an A4 booklet.
+
+The image path in the SVG template is project-specific.  Copy or symlink the
+templates into the calendar project and change the ``file:///.../week-%VAR_code%.jpg``
+reference in both language-specific templates to that project's ``images``
+directory.
+
+The generated PDF may contain manual pages before and after the generated
+weekly pages.  The total page count must be a multiple of four for booklet
+imposition.
+
+Preparing pictures
+------------------
+
+The laborious part of the workflow is assigning and cropping photographs.  A
+small Tk/Pillow application is included for this step:
+
+.. code-block:: console
+
+   python3 crop_calendar_images.py SOURCE_DIR \
+       --output images --calendar-data calendar_data.csv
+
+It provides three panes:
+
+- **Available pictures** lists images recursively from ``SOURCE_DIR``.  More
+  folders or individual files can be added after startup.
+- **Chosen pictures** assigns them, in order, to the week codes from
+  ``calendar_data.csv`` and allows reordering.
+- **Crop preview** shows the selected input image.  Use the mouse wheel to
+  zoom, drag one of the four corners to resize the 3:2 crop, and right-drag
+  inside the crop to move it.
+
+``Save all`` writes ``week-YYYY-WW.jpg`` files to ``OUTPUT_DIR``.  The cropper
+does not modify originals.  ``Save work`` stores input folders, added files,
+the output folder, selected image paths, ordering, and crop rectangles in a
+JSON file.  ``Load work`` restores that state.  Without
+``--calendar-data``, use ``--year`` to create 52 sequential weekly slots.
+
+Data files
+----------
+
+Create ``birthdays.csv`` with one ``YYYY-MM-DD,name`` entry per line.
+Unknown birth years may use ``0000`` or ``0001``; birthdays on 29 February are
+not supported.
+
+Create event-like files with one ``YYYY-MM-DD,name`` entry per line:
+
+- ``holidays.csv`` for holidays (the year is the calendar year);
+- ``moon.csv`` for moon phases;
+- an optional event file passed with ``--event-file``.
+
+``holidays.csv`` can be generated with ``generate_holidays_fr.py`` or
+``generate_holidays_cz.py``.  ``moon.csv`` through 2031 is included in
+``templates``.  Month translations contain one translated month name per
+line; the repository includes French and Czech examples.
+
+Example workflow
+----------------
+
+From a private calendar directory containing the inputs and copied templates:
+
+.. code-block:: console
+
+   python3 /path/to/cage/generate_csv.py \
+       -s 8 \
+       -b birthdays.csv \
+       -d holidays.csv \
+       -m moon.csv \
+       -t months-fr.csv \
+       2024 > calendar_data.csv
+
+   python3 /path/to/cage/crop_calendar_images.py \
+       raw/parents images --calendar-data calendar_data.csv
+
+   mkdir -p build
+   cmake -S . -B build
+   cmake --build build --target calendar.pdf-booklet
+
+For quick inspection before imposition, build ``calendar.pdf-single_page``.
+The exact template and manually-created page list are configured in the
+project's ``CMakeLists.txt``.
+
+Managing images with links
+--------------------------
+
+The original workflow can keep large source pictures outside the calendar
+directory and create relative symbolic links in ``images``.  A two-column
+space-separated file maps each source path to its generated name:
+
+.. code-block:: console
+
+   gawk --file create_links.awk < images/links.csv
+
+This is useful when the same source archive is shared by several calendars.
+The cropper instead writes independent JPEG outputs, which is simpler for a
+first application and makes its result portable.
+
+Printing
+--------
+
+Print the booklet PDF on A4, landscape, duplex, with long-edge binding and
+colour enabled.  Make a test print first: printer scaling must be disabled
+(``100%`` or ``actual size``) when physical dimensions matter.
+
+Troubleshooting
 ---------------
 
-- Create ``birthdays.csv``
+- Check that every ``week-CODE.jpg`` exists and is readable by Inkscape.
+- Check that all pictures use the same landscape ratio; ImageMagick can list
+  dimensions with ``identify *.jpg``.
+- Build the ``-single_page`` target to distinguish template/data problems from
+  booklet imposition problems.
+- If adding manual pages, ensure the final page count remains divisible by
+  four.
 
-  - Each line: ``YYYY-MM-DD,name``, where "YYYY-MM-DD" is the birth date. Write ``0000`` or ``0001`` for unknown birth year. Birthdays on 29th February are not supported.
-  - You can use the Unicode character U+F1FD, , with Font Awesome
+Further research
+----------------
 
-- Create ``holidays.csv``
-
-  - Each line: ``YYYY-MM-DD,event``, where "YYYY" is the current year.
-  - ``holidays.csv`` can be generated by ``generate_holidays_fr.py`` or ``generate_holidays_cz.py``.
-
-- Create ``moon.csv``
-
-  - Each line: ``YYYY-MM-DD,moon_phase``.
-  - ``moon.csv`` until year 2031 is provided.
-  - If supported by your font, you can use the following `unicode characters`_:
-
-    - New Moon Symbol "🌑", U+1F311.
-    - First Quarter Moon Symbol "🌓", U+1F313 or Waxing Crescent Moon Symbol "🌒, U+1F312.
-    - Full Moon Symbol	"🌕", U+1F315.
-    - Last Quarter Moon Symbol "🌗", U+1F317 or Waning Crescent Moon Symbol "🌘", U+1F318.
-
-  - You can also use the more common `unicode characters`_:
-
-    - new moon "●" (Black Circle, U+25CF)
-    - first quarter moon "◑" (Circle With Left Half Black, U+25D0) or "☽" (First Quarter Moon, U+263D)
-    - full moon "○" (White Circle, U+25CB)
-    - last quarter moon "◐" (Circle With Right Half Black, U+25D1) or "☾" (Last Quarter Moon, U+263E)
-
-  - Fancier symbols can be found on `https://www.unicode.org`_.
-
-.. _`unicode characters`: https://www.unicode.org/charts/beta/nameslist/n_1F300.html
-.. _`https://www.unicode.org`: https://www.unicode.org/charts/beta/nameslist/n_1F300.html
-
-- Create ``months-fr.csv`` with the translations of the months of the Gregorian calendar, one month per line.
-
-- Call ``python3 /path/to/generate_csv.py -s 8 -b birthdays.csv -d holidays.csv -m moon.csv -t months-fr.csv 2022 > calendar_data.csv`` to generate the data for Inkscape's generator plugin. Here, ``calendar_data.csv`` is the file containing the calendar data. Feel free to edit it but do not mix up with the first row containing the column headers used by the generator. Call ``python3 /path/to/generate_csv.py --help`` for command-line options.
-
-- Copy your pictures with format landscape 15:10 to ``week-YYYY-WW.jpg`` into a single directory, where ``YYYY-WW`` corresponds to the code given in ``calendar_data.csv``, column ``code``. On operating systems supporting it, you can use symbolic links. ``create_links.awk``  is a script allowing to do that more easily. It takes a space-separated two-column file and creates links. The first column is the original file name, the second one the symlink which will point to the original file. Another format can be chosen but must correspond to the image format in ``template_odd.svg``.
-
-- Copy and edit ``template-odd-fr.svg`` and adapt the path in the svg element containing the image ``file_not_found.jpg`` to ``"/path/to/week-%VAR_code%.jpg"``, where ``/path/to`` needs to be adapted to the directory where you copied the pictures in the previous step.
-
-- Symlink or copy/edit ``template-even-fr.svg``.
-
-- Symlink or copy the directory ``cmake``.
-
-- Copy ``CMakeLists.txt`` and adapt it to your needs.
-
-- Create a directory where to build the calendar, e.g. ``build`` inside the directory where ``CMakeLists.txt`` is. Open a terminal and go into this directory.
-
-- Call ``cmake /path/to/directory_where_CMakeLists.txt_is`` and then ``make``.
-
-  - You can also call ``make ${OUTPUT_FILE}-single_page`` for easier debugging, where ``${OUTPUT_FILE}`` is the variable defined in ``CMakeLists.txt``.
-
-- Print with options A4, landscape, long-edge binding, color.
-
-Managing images with spreadsheet and symbolic links
----------------------------------------------------
-
-It's easier to create the image files as symbolic links.
-You create an spreadsheet with the list of relative files (original names) and a list of week, which you can create by expanding `YYYY-01` and concatenating the string to obtain `week-YYYY-01.jpg`.
-You then export the list as text file, e.g. `links.csv`.
-Then `gawk --file create_links.awk < links.csv`.
-Beware that LibreOffice Calc may change `--` to `–`.
-
-Tips
-----
-
-- When using templated pictures, ensure all pictures have the same format.
-
-- Get the picture format with ``identify *.jpg | cut --delimiter=' ' --fields=1,3 | cut --delimiter='x' --output-delimiter=' ' --fields=1-3 | awk '{print $1" "$2/$3}'``, where ``identify`` is from ImageMagick.
-
+The comparison of existing open-source calendar, photo-layout, cropping, and
+booklet-imposition tools is recorded in
+``docs/research/photo-calendar-tools.md``.

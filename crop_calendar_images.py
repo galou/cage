@@ -1,0 +1,668 @@
+#!/usr/bin/env python3
+"""Select, crop, and export pictures for the calendar templates."""
+
+from __future__ import annotations
+
+import argparse
+import csv
+from dataclasses import dataclass
+from datetime import date
+import json
+from pathlib import Path
+import sys
+
+from PIL import Image, ImageOps
+from PyQt6.QtCore import QPointF, QRectF, Qt, pyqtSignal
+from PyQt6.QtGui import QColor, QImage, QPainter, QPen, QPixmap
+from PyQt6.QtWidgets import (
+    QApplication,
+    QFileDialog,
+    QHBoxLayout,
+    QLabel,
+    QListWidget,
+    QListWidgetItem,
+    QMainWindow,
+    QMessageBox,
+    QPushButton,
+    QSplitter,
+    QVBoxLayout,
+    QWidget,
+    QSizePolicy,
+)
+
+
+IMAGE_EXTENSIONS = {".bmp", ".gif", ".jpeg", ".jpg", ".png", ".tif", ".tiff", ".webp"}
+TARGET_RATIO = 3 / 2
+WORK_VERSION = 1
+
+
+def crop_box_for_drag(
+    start: tuple[float, float],
+    end: tuple[float, float],
+    image_size: tuple[int, int],
+    ratio: float = TARGET_RATIO,
+) -> tuple[int, int, int, int]:
+    """Return a clamped, aspect-ratio-preserving crop box."""
+    width, height = image_size
+    x0, y0 = start
+    x1, y1 = end
+    left, right = sorted((x0, x1))
+    top, bottom = sorted((y0, y1))
+    crop_width = max(1.0, right - left)
+    crop_height = max(1.0, bottom - top)
+
+    if crop_width / crop_height > ratio:
+        crop_width = crop_height * ratio
+    else:
+        crop_height = crop_width / ratio
+
+    center_x = (left + right) / 2
+    center_y = (top + bottom) / 2
+    crop_width = min(crop_width, width)
+    crop_height = min(crop_height, height)
+    left = max(0, min(width - crop_width, center_x - crop_width / 2))
+    top = max(0, min(height - crop_height, center_y - crop_height / 2))
+    return round(left), round(top), round(left + crop_width), round(top + crop_height)
+
+
+def move_crop(
+    crop: tuple[int, int, int, int],
+    delta: tuple[float, float],
+    image_size: tuple[int, int],
+) -> tuple[int, int, int, int]:
+    """Move a crop box by a delta while keeping it inside the image."""
+    left, top, right, bottom = crop
+    width, height = right - left, bottom - top
+    max_left, max_top = image_size[0] - width, image_size[1] - height
+    new_left = max(0, min(max_left, round(left + delta[0])))
+    new_top = max(0, min(max_top, round(top + delta[1])))
+    return new_left, new_top, new_left + width, new_top + height
+
+
+def resize_crop(
+    crop: tuple[int, int, int, int],
+    corner: str,
+    point: tuple[float, float],
+    image_size: tuple[int, int],
+    ratio: float = TARGET_RATIO,
+) -> tuple[int, int, int, int]:
+    """Resize one crop corner while preserving its aspect ratio."""
+    left, top, right, bottom = crop
+    x, y = point
+    if corner == "top-left":
+        anchor = (right, bottom)
+        requested_width = anchor[0] - x
+        maximum_width = min(anchor[0], anchor[1] * ratio)
+        signs = (-1, -1)
+    elif corner == "top-right":
+        anchor = (left, bottom)
+        requested_width = x - anchor[0]
+        maximum_width = min(image_size[0] - anchor[0], anchor[1] * ratio)
+        signs = (1, -1)
+    elif corner == "bottom-left":
+        anchor = (right, top)
+        requested_width = anchor[0] - x
+        maximum_width = min(anchor[0], (image_size[1] - anchor[1]) * ratio)
+        signs = (-1, 1)
+    else:
+        anchor = (left, top)
+        requested_width = x - anchor[0]
+        maximum_width = min(image_size[0] - anchor[0], (image_size[1] - anchor[1]) * ratio)
+        signs = (1, 1)
+
+    minimum_width = min(maximum_width, max(1, round(image_size[1] * ratio / 20)))
+    width = max(minimum_width, min(maximum_width, requested_width))
+    height = width / ratio
+    result_left = anchor[0] + signs[0] * width if signs[0] < 0 else anchor[0]
+    result_top = anchor[1] + signs[1] * height if signs[1] < 0 else anchor[1]
+    result_right = anchor[0] if signs[0] < 0 else anchor[0] + width
+    result_bottom = anchor[1] if signs[1] < 0 else anchor[1] + height
+    return round(result_left), round(result_top), round(result_right), round(result_bottom)
+
+
+def read_week_codes(calendar_data: Path | None, year: int) -> list[str]:
+    """Read week codes from calendar_data.csv, or create a year's 52 slots."""
+    if calendar_data:
+        with calendar_data.open(newline="", encoding="utf-8") as stream:
+            return [row["code"] for row in csv.DictReader(stream) if row.get("code")]
+    return [f"{year}-{week:02d}" for week in range(1, 53)]
+
+
+def image_paths(directories: list[Path], extra_paths: list[Path] | None = None) -> list[Path]:
+    """Find supported images recursively, preserving a stable order."""
+    paths = {
+        path.resolve()
+        for directory in directories
+        if directory.is_dir()
+        for path in directory.rglob("*")
+        if path.is_file() and path.suffix.lower() in IMAGE_EXTENSIONS
+    }
+    paths.update(path.resolve() for path in (extra_paths or []) if path.is_file())
+    return sorted(paths, key=lambda path: str(path).lower())
+
+
+def pil_to_pixmap(image: Image.Image) -> QPixmap:
+    rgba = image.convert("RGBA")
+    data = rgba.tobytes("raw", "RGBA")
+    qimage = QImage(data, rgba.width, rgba.height, QImage.Format.Format_RGBA8888).copy()
+    return QPixmap.fromImage(qimage)
+
+
+@dataclass
+class WorkImage:
+    path: Path
+    output_name: str
+    crop: tuple[int, int, int, int] | None = None
+
+
+class CropCanvas(QWidget):
+    crop_changed = pyqtSignal(tuple)
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.setMinimumSize(400, 300)
+        self.setSizePolicy(
+            QSizePolicy.Policy.Expanding,
+            QSizePolicy.Policy.Expanding,
+        )
+        self.setMouseTracking(True)
+        self.image: Image.Image | None = None
+        self.pixmap: QPixmap | None = None
+        self.crop: tuple[int, int, int, int] | None = None
+        self.zoom = 1.0
+        self.image_rect = QRectF()
+        self.drag_mode: str | None = None
+        self.drag_start = QPointF()
+        self.drag_crop: tuple[int, int, int, int] | None = None
+        self.handle_size = 12
+
+    def set_image(
+        self,
+        image: Image.Image | None,
+        crop: tuple[int, int, int, int] | None,
+    ) -> None:
+        self.image = image
+        self.pixmap = pil_to_pixmap(image) if image else None
+        self.crop = crop
+        self.zoom = 1.0
+        self._fit_zoom()
+        self.update()
+
+    def _fit_zoom(self) -> None:
+        if not self.image:
+            return
+        available_width = max(1, self.width() - 24)
+        available_height = max(1, self.height() - 24)
+        self.zoom = min(
+            available_width / self.image.width,
+            available_height / self.image.height,
+        )
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        if self.image:
+            self._fit_zoom()
+            self.update()
+
+    def wheelEvent(self, event) -> None:
+        if not self.image:
+            return
+        factor = 1.15 if event.angleDelta().y() > 0 else 1 / 1.15
+        self.zoom = max(0.05, min(10.0, self.zoom * factor))
+        self.update()
+
+    def paintEvent(self, _event) -> None:
+        painter = QPainter(self)
+        painter.fillRect(self.rect(), QColor("#303030"))
+        if not self.image or not self.pixmap:
+            painter.setPen(QColor("#dddddd"))
+            painter.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, "Select an image")
+            return
+
+        width = self.image.width * self.zoom
+        height = self.image.height * self.zoom
+        self.image_rect = QRectF(
+            (self.width() - width) / 2,
+            (self.height() - height) / 2,
+            width,
+            height,
+        )
+        painter.drawPixmap(self.image_rect, self.pixmap, QRectF(self.pixmap.rect()))
+
+        if self.crop:
+            crop_rect = self._image_to_widget(self.crop)
+            painter.setPen(QPen(QColor("#ffcc00"), 2))
+            painter.drawRect(crop_rect)
+            painter.setBrush(QColor("#ffcc00"))
+            for point in self._handles(crop_rect).values():
+                painter.drawRect(
+                    QRectF(
+                        point.x() - self.handle_size / 2,
+                        point.y() - self.handle_size / 2,
+                        self.handle_size,
+                        self.handle_size,
+                    )
+                )
+
+    def _image_to_widget(self, crop: tuple[int, int, int, int]) -> QRectF:
+        left, top, right, bottom = crop
+        return QRectF(
+            self.image_rect.left() + left * self.zoom,
+            self.image_rect.top() + top * self.zoom,
+            (right - left) * self.zoom,
+            (bottom - top) * self.zoom,
+        )
+
+    def _widget_to_image(self, point: QPointF) -> tuple[float, float]:
+        return (
+            (point.x() - self.image_rect.left()) / self.zoom,
+            (point.y() - self.image_rect.top()) / self.zoom,
+        )
+
+    def _handles(self, rect: QRectF) -> dict[str, QPointF]:
+        return {
+            "top-left": rect.topLeft(),
+            "top-right": rect.topRight(),
+            "bottom-left": rect.bottomLeft(),
+            "bottom-right": rect.bottomRight(),
+        }
+
+    def _handle_at(self, point: QPointF) -> str | None:
+        if not self.crop:
+            return None
+        for name, handle in self._handles(self._image_to_widget(self.crop)).items():
+            if abs(point.x() - handle.x()) <= self.handle_size and abs(point.y() - handle.y()) <= self.handle_size:
+                return name
+        return None
+
+    def mousePressEvent(self, event) -> None:
+        if not self.image or not self.crop:
+            return
+        self.drag_start = event.position()
+        self.drag_crop = self.crop
+        handle = self._handle_at(event.position())
+        if event.button() == Qt.MouseButton.RightButton and self._image_to_widget(self.crop).contains(event.position()):
+            self.drag_mode = "move"
+        elif event.button() == Qt.MouseButton.LeftButton and handle:
+            self.drag_mode = handle
+        else:
+            self.drag_mode = None
+
+    def mouseMoveEvent(self, event) -> None:
+        if not self.drag_mode or not self.image or not self.drag_crop:
+            return
+        start = self._widget_to_image(self.drag_start)
+        current = self._widget_to_image(event.position())
+        if self.drag_mode == "move":
+            crop = move_crop(
+                self.drag_crop,
+                (current[0] - start[0], current[1] - start[1]),
+                self.image.size,
+            )
+        else:
+            crop = resize_crop(self.drag_crop, self.drag_mode, current, self.image.size)
+        self.crop = crop
+        self.crop_changed.emit(crop)
+        self.update()
+
+    def mouseReleaseEvent(self, _event) -> None:
+        self.drag_mode = None
+        self.drag_crop = None
+
+
+class CropperWindow(QMainWindow):
+    def __init__(
+        self,
+        input_dirs: list[Path],
+        output_dir: Path,
+        week_codes: list[str],
+        work_path: Path | None = None,
+    ) -> None:
+        super().__init__()
+        self.setWindowTitle("Calendar image cropper")
+        self.resize(1400, 800)
+        self.input_dirs = [path.resolve() for path in input_dirs]
+        self.output_dir = output_dir.resolve()
+        self.week_codes = week_codes
+        self.work_path = work_path
+        self.extra_paths: list[Path] = []
+        self.available_paths: list[Path] = []
+        self.items: list[WorkImage] = []
+        self.pending_crops: dict[Path, tuple[int, int, int, int]] = {}
+        self.current_path: Path | None = None
+        self.current_image: Image.Image | None = None
+        self._build_ui()
+        self._refresh_available()
+        if work_path and work_path.is_file():
+            self.load_work(work_path)
+
+    def _build_ui(self) -> None:
+        toolbar_widget = QWidget()
+        toolbar_widget.setFixedHeight(42)
+        toolbar = QHBoxLayout(toolbar_widget)
+        toolbar.setContentsMargins(0, 0, 0, 0)
+        toolbar.setSpacing(6)
+        for label, callback in (
+            ("Add folders", self.add_folders),
+            ("Add files", self.add_files),
+            ("Output folder", self.choose_output_dir),
+            ("Load work", self.choose_load_work),
+            ("Save work", self.choose_save_work),
+            ("Save all", self.save_all),
+        ):
+            button = QPushButton(label)
+            button.clicked.connect(callback)
+            toolbar.addWidget(button)
+        toolbar.addStretch()
+        hint = QLabel("Wheel: zoom | Right-drag: move | Drag corners: resize")
+        hint.setStyleSheet("color: #666;")
+        toolbar.addWidget(hint)
+
+        self.available_list = QListWidget()
+        self.available_list.currentItemChanged.connect(self.available_selected)
+        self.available_list.itemDoubleClicked.connect(lambda _item: self.add_selected())
+        self.selected_list = QListWidget()
+        self.selected_list.currentItemChanged.connect(self.selected_changed)
+        self.crop_canvas = CropCanvas()
+        self.crop_canvas.crop_changed.connect(self.crop_changed)
+
+        available_panel = QWidget()
+        available_layout = QVBoxLayout(available_panel)
+        available_layout.addWidget(QLabel("Available pictures"))
+        available_layout.addWidget(self.available_list)
+        add_button = QPushButton("Add selected")
+        add_button.clicked.connect(self.add_selected)
+        available_layout.addWidget(add_button)
+
+        selected_panel = QWidget()
+        selected_layout = QVBoxLayout(selected_panel)
+        selected_layout.addWidget(QLabel("Chosen pictures"))
+        selected_layout.addWidget(self.selected_list)
+        selected_buttons = QHBoxLayout()
+        for label, callback in (
+            ("Remove", self.remove_selected),
+            ("Up", lambda: self.move_selected(-1)),
+            ("Down", lambda: self.move_selected(1)),
+        ):
+            button = QPushButton(label)
+            button.clicked.connect(callback)
+            selected_buttons.addWidget(button)
+        selected_layout.addLayout(selected_buttons)
+
+        crop_panel = QWidget()
+        crop_layout = QVBoxLayout(crop_panel)
+        crop_layout.addWidget(QLabel("Crop preview"))
+        crop_layout.addWidget(self.crop_canvas)
+
+        panes = QSplitter(Qt.Orientation.Horizontal)
+        panes.addWidget(available_panel)
+        panes.addWidget(selected_panel)
+        panes.addWidget(crop_panel)
+        panes.setStretchFactor(0, 1)
+        panes.setStretchFactor(1, 1)
+        panes.setStretchFactor(2, 2)
+        panes.setSizes([400, 400, 800])
+
+        central = QWidget()
+        layout = QVBoxLayout(central)
+        layout.setContentsMargins(8, 8, 8, 8)
+        layout.setSpacing(8)
+        layout.addWidget(toolbar_widget, 0)
+        layout.addWidget(panes, 1)
+        self.setCentralWidget(central)
+
+    def _refresh_available(self) -> None:
+        current = self.current_path
+        self.available_paths = image_paths(self.input_dirs, self.extra_paths)
+        self.available_list.clear()
+        for path in self.available_paths:
+            item = QListWidgetItem(path.name)
+            item.setToolTip(str(path))
+            item.setData(Qt.ItemDataRole.UserRole, str(path))
+            self.available_list.addItem(item)
+        self._select_path(self.available_list, current)
+
+    def _refresh_selected(self) -> None:
+        current = self.current_path
+        self.selected_list.clear()
+        for work_image in self.items:
+            item = QListWidgetItem(f"{work_image.output_name}  ←  {work_image.path.name}")
+            item.setToolTip(str(work_image.path))
+            item.setData(Qt.ItemDataRole.UserRole, str(work_image.path))
+            self.selected_list.addItem(item)
+        self._select_path(self.selected_list, current)
+
+    @staticmethod
+    def _select_path(widget: QListWidget, path: Path | None) -> None:
+        if not path:
+            return
+        for index in range(widget.count()):
+            if Path(widget.item(index).data(Qt.ItemDataRole.UserRole)) == path:
+                widget.setCurrentRow(index)
+                return
+
+    def add_folders(self) -> None:
+        folder = QFileDialog.getExistingDirectory(self, "Add image folder")
+        if folder:
+            self.input_dirs.append(Path(folder).resolve())
+            self._refresh_available()
+
+    def add_files(self) -> None:
+        files, _ = QFileDialog.getOpenFileNames(
+            self,
+            "Add images",
+            filter="Images (*.bmp *.gif *.jpeg *.jpg *.png *.tif *.tiff *.webp)",
+        )
+        if files:
+            self.extra_paths.extend(Path(path).resolve() for path in files)
+            self._refresh_available()
+
+    def choose_output_dir(self) -> None:
+        folder = QFileDialog.getExistingDirectory(self, "Choose output folder", str(self.output_dir))
+        if folder:
+            self.output_dir = Path(folder).resolve()
+            self.statusBar().showMessage(f"Output folder: {self.output_dir}", 5000)
+
+    def available_selected(self, current: QListWidgetItem | None, _previous) -> None:
+        if current:
+            self.show_path(Path(current.data(Qt.ItemDataRole.UserRole)))
+
+    def selected_changed(self, current: QListWidgetItem | None, _previous) -> None:
+        if current:
+            self.show_path(Path(current.data(Qt.ItemDataRole.UserRole)))
+
+    def show_path(self, path: Path) -> None:
+        try:
+            image = ImageOps.exif_transpose(Image.open(path))
+        except (OSError, ValueError) as error:
+            QMessageBox.warning(self, "Cannot open image", f"{path}\n\n{error}")
+            return
+        self.current_path = path
+        self.current_image = image
+        work_image = self.work_image(path)
+        crop = (
+            work_image.crop
+            if work_image and work_image.crop
+            else self.pending_crops.get(path, self.default_crop(image))
+        )
+        if work_image and work_image.crop is None:
+            work_image.crop = crop
+        self.crop_canvas.set_image(image, crop)
+        self._select_path(self.available_list, path)
+        self._select_path(self.selected_list, path)
+
+    @staticmethod
+    def default_crop(image: Image.Image) -> tuple[int, int, int, int]:
+        return crop_box_for_drag((0, 0), image.size, image.size)
+
+    def work_image(self, path: Path) -> WorkImage | None:
+        return next((item for item in self.items if item.path == path), None)
+
+    def add_selected(self) -> None:
+        item = self.available_list.currentItem()
+        if not item:
+            return
+        path = Path(item.data(Qt.ItemDataRole.UserRole))
+        if self.work_image(path):
+            return
+        index = len(self.items)
+        if index >= len(self.week_codes):
+            QMessageBox.warning(self, "No free slots", "All calendar week slots are already chosen.")
+            return
+        image = WorkImage(path, f"week-{self.week_codes[index]}.jpg")
+        try:
+            with Image.open(path) as source:
+                image.crop = self.pending_crops.pop(
+                    path, self.default_crop(ImageOps.exif_transpose(source))
+                )
+        except OSError as error:
+            QMessageBox.warning(self, "Cannot open image", f"{path}\n\n{error}")
+            return
+        self.items.append(image)
+        self._refresh_selected()
+        self.show_path(path)
+
+    def remove_selected(self) -> None:
+        item = self.selected_list.currentItem()
+        if not item:
+            return
+        path = Path(item.data(Qt.ItemDataRole.UserRole))
+        self.items = [work_image for work_image in self.items if work_image.path != path]
+        self._renumber_outputs()
+        self._refresh_selected()
+
+    def move_selected(self, direction: int) -> None:
+        row = self.selected_list.currentRow()
+        new_row = row + direction
+        if row < 0 or not 0 <= new_row < len(self.items):
+            return
+        self.items[row], self.items[new_row] = self.items[new_row], self.items[row]
+        self._renumber_outputs()
+        self._refresh_selected()
+        self.selected_list.setCurrentRow(new_row)
+
+    def _renumber_outputs(self) -> None:
+        for index, item in enumerate(self.items):
+            item.output_name = f"week-{self.week_codes[index]}.jpg"
+
+    def crop_changed(self, crop: tuple[int, int, int, int]) -> None:
+        if self.current_path:
+            work_image = self.work_image(self.current_path)
+            if work_image:
+                work_image.crop = crop
+            else:
+                self.pending_crops[self.current_path] = crop
+
+    def choose_load_work(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(self, "Load work", filter="JSON work files (*.json)")
+        if path:
+            self.load_work(Path(path))
+
+    def choose_save_work(self) -> None:
+        path, _ = QFileDialog.getSaveFileName(
+            self, "Save work", filter="JSON work files (*.json)"
+        )
+        if path:
+            self.save_work(Path(path))
+
+    def save_work(self, path: Path | None = None) -> None:
+        path = path or self.work_path
+        if not path:
+            return self.choose_save_work()
+        state = {
+            "version": WORK_VERSION,
+            "input_dirs": [str(directory) for directory in self.input_dirs],
+            "extra_paths": [str(path) for path in self.extra_paths],
+            "pending_crops": {
+                str(path): list(crop) for path, crop in self.pending_crops.items()
+            },
+            "output_dir": str(self.output_dir),
+            "week_codes": self.week_codes,
+            "images": [
+                {
+                    "path": str(item.path),
+                    "output_name": item.output_name,
+                    "crop": list(item.crop) if item.crop else None,
+                }
+                for item in self.items
+            ],
+        }
+        path.write_text(json.dumps(state, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        self.work_path = path
+        self.statusBar().showMessage(f"Saved work to {path}", 5000)
+
+    def load_work(self, path: Path) -> None:
+        try:
+            state = json.loads(path.read_text(encoding="utf-8"))
+            if state.get("version") != WORK_VERSION:
+                raise ValueError(f"unsupported work version: {state.get('version')}")
+            self.input_dirs = [Path(directory).resolve() for directory in state["input_dirs"]]
+            self.output_dir = Path(state["output_dir"]).expanduser().resolve()
+            self.extra_paths = [
+                Path(path).expanduser().resolve() for path in state.get("extra_paths", [])
+            ]
+            self.pending_crops = {
+                Path(path).expanduser().resolve(): tuple(crop)
+                for path, crop in state.get("pending_crops", {}).items()
+            }
+            self.week_codes = state.get("week_codes", self.week_codes)
+            self.items = [
+                WorkImage(
+                    Path(item["path"]).expanduser().resolve(),
+                    item["output_name"],
+                    tuple(item["crop"]) if item.get("crop") else None,
+                )
+                for item in state["images"]
+            ]
+            self.work_path = path
+            self._refresh_available()
+            self._refresh_selected()
+            if self.items:
+                self.show_path(self.items[0].path)
+            self.statusBar().showMessage(f"Loaded work from {path}", 5000)
+        except (OSError, KeyError, TypeError, ValueError, json.JSONDecodeError) as error:
+            QMessageBox.critical(self, "Cannot load work", f"{path}\n\n{error}")
+
+    def save_all(self) -> None:
+        if not self.items:
+            QMessageBox.warning(self, "Nothing to save", "Choose at least one picture first.")
+            return
+        self.output_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            for item in self.items:
+                with Image.open(item.path) as source:
+                    image = ImageOps.exif_transpose(source)
+                    crop = item.crop or self.default_crop(image)
+                    image.crop(crop).convert("RGB").save(
+                        self.output_dir / item.output_name, quality=95
+                    )
+        except OSError as error:
+            QMessageBox.critical(self, "Cannot save images", str(error))
+            return
+        self.statusBar().showMessage(f"Saved {len(self.items)} picture(s) to {self.output_dir}", 5000)
+
+
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("source", nargs="*", type=Path, help="directories containing source pictures")
+    parser.add_argument("--output", type=Path, default=Path("images"), help="output directory")
+    parser.add_argument("--calendar-data", type=Path, help="calendar_data.csv defining week slots")
+    parser.add_argument("--year", type=int, default=date.today().year, help="year when no CSV is given")
+    parser.add_argument("--work", type=Path, help="load a saved work JSON file at startup")
+    return parser.parse_args()
+
+
+def main() -> None:
+    args = parse_args()
+    input_dirs = [path for path in args.source if path.is_dir()]
+    if args.source and not input_dirs:
+        raise SystemExit("none of the source paths are directories")
+    week_codes = read_week_codes(args.calendar_data, args.year)
+    app = QApplication(sys.argv)
+    window = CropperWindow(input_dirs, args.output, week_codes, args.work)
+    window.show()
+    raise SystemExit(app.exec())
+
+
+if __name__ == "__main__":
+    main()
