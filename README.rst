@@ -89,6 +89,17 @@ work file uses another ratio, projects without custom crops are updated
 automatically.  Projects with custom crops ask whether those crops should be
 reset; declining leaves the current session unchanged.
 
+Keyboard shortcuts
+------------------
+
+- ``Enter``: add the selected input image
+- ``Delete``: remove the selected chosen image
+- ``Ctrl+Up`` / ``Ctrl+Down``: reorder the chosen image
+- ``Ctrl+S``: save work; ``Ctrl+Shift+S``: save all images
+- ``Ctrl+O``: load work
+- ``+`` / ``-`` / ``0``: zoom in, zoom out, or fit the image
+- ``R``: reset the current crop to the default region
+
 Data files
 ----------
 

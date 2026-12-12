@@ -14,7 +14,7 @@ import sys
 
 from PIL import Image, ImageOps
 from PyQt6.QtCore import QPointF, QRectF, Qt, pyqtSignal
-from PyQt6.QtGui import QColor, QImage, QPainter, QPen, QPixmap
+from PyQt6.QtGui import QColor, QImage, QKeySequence, QPainter, QPen, QPixmap, QShortcut
 from PyQt6.QtWidgets import (
     QApplication,
     QFileDialog,
@@ -235,6 +235,14 @@ class CropCanvas(QWidget):
         self.ratio = ratio
         self.update()
 
+    def zoom_by(self, factor: float) -> None:
+        self.zoom = max(0.05, min(10.0, self.zoom * factor))
+        self.update()
+
+    def reset_zoom(self) -> None:
+        self._fit_zoom()
+        self.update()
+
     def _fit_zoom(self) -> None:
         if not self.image:
             return
@@ -381,6 +389,7 @@ class CropperWindow(QMainWindow):
         self.current_path: Path | None = None
         self.current_image: Image.Image | None = None
         self._build_ui()
+        self._install_shortcuts()
         self._refresh_available()
         if work_path and work_path.is_file():
             self.load_work(work_path)
@@ -463,6 +472,27 @@ class CropperWindow(QMainWindow):
         layout.addWidget(toolbar_widget, 0)
         layout.addWidget(panes, 1)
         self.setCentralWidget(central)
+
+    def _install_shortcuts(self) -> None:
+        shortcuts = (
+            ("Return", self.add_selected),
+            ("Enter", self.add_selected),
+            ("Delete", self.remove_selected),
+            ("Ctrl+Up", lambda: self.move_selected(-1)),
+            ("Ctrl+Down", lambda: self.move_selected(1)),
+            ("Ctrl+S", self.save_work),
+            ("Ctrl+Shift+S", self.save_all),
+            ("Ctrl+O", self.choose_load_work),
+            ("+", lambda: self.crop_canvas.zoom_by(1.15)),
+            ("-", lambda: self.crop_canvas.zoom_by(1 / 1.15)),
+            ("0", self.crop_canvas.reset_zoom),
+            ("R", self.reset_current_crop),
+        )
+        self.shortcuts = []
+        for sequence, callback in shortcuts:
+            shortcut = QShortcut(QKeySequence(sequence), self)
+            shortcut.activated.connect(callback)
+            self.shortcuts.append(shortcut)
 
     def _refresh_available(self) -> None:
         current = self.current_path
@@ -694,6 +724,19 @@ class CropperWindow(QMainWindow):
             else:
                 self.pending_crops[self.current_path] = crop
             self._update_available_indicator(self.current_path)
+
+    def reset_current_crop(self) -> None:
+        if not self.current_path or not self.current_image:
+            return
+        crop = self.default_crop(self.current_image, self.ratio)
+        work_image = self.work_image(self.current_path)
+        if work_image:
+            work_image.crop = crop
+            work_image.custom_crop = False
+        else:
+            self.pending_crops.pop(self.current_path, None)
+        self.crop_canvas.set_image(self.current_image, crop)
+        self._update_available_indicator(self.current_path)
 
     def choose_load_work(self) -> None:
         path, _ = QFileDialog.getOpenFileName(self, "Load work", filter="JSON work files (*.json)")
