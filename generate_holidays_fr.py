@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-# -*- coding: utf-8 -*-
 
 import datetime
+import os
 import sys
 
 from calendra.europe import France
@@ -49,6 +49,10 @@ def generate_holidays(start_year, end_year, length):
 
 
 if __name__ == '__main__':
+    if len(sys.argv) == 2 and sys.argv[1] in ('-h', '--help'):
+        print(f'Usage: {sys.argv[0]} start_year [end_year] [{{long|short}}]')
+        os._exit(0)
+
     if len(sys.argv) < 2:
         this_year = datetime.datetime.now().year
         generate_holidays(this_year, this_year + 1, 'long')
