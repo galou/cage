@@ -94,6 +94,11 @@ dimensions, suggests the most common aspect ratio, and allows it to be
 overridden before editing.  The active ratio is shown in the toolbar and can
 also be changed there.
 
+Exported images are resized to the project ``export_width_pixels`` setting
+(1456 pixels by default); their height is derived from the active crop ratio.
+Use ``--export-width`` at startup or the **Export width** control in the
+toolbar to change it.
+
 Work files store the active ratio and whether each crop is custom.  When a
 work file uses another ratio, projects without custom crops are updated
 automatically.  Projects with custom crops ask whether those crops should be

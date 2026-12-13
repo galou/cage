@@ -45,6 +45,7 @@ from PyQt6.QtWidgets import (
 
 IMAGE_EXTENSIONS = {".bmp", ".gif", ".jpeg", ".jpg", ".png", ".tif", ".tiff", ".webp"}
 TARGET_RATIO = 3 / 2
+DEFAULT_EXPORT_WIDTH_PIXELS = 1456
 WORK_VERSION = 1
 
 
@@ -61,6 +62,16 @@ def parse_ratio(value: str) -> float:
     if ratio <= 0:
         raise ValueError(f"crop ratio must be positive: {value!r}")
     return ratio
+
+
+def positive_int(value: str) -> int:
+    try:
+        integer = int(value)
+    except ValueError as error:
+        raise argparse.ArgumentTypeError(f"expected a positive integer: {value!r}") from error
+    if integer <= 0:
+        raise argparse.ArgumentTypeError(f"expected a positive integer: {value!r}")
+    return integer
 
 
 def ratio_text(ratio: float) -> str:
@@ -185,6 +196,24 @@ def read_project_ratio(path: Path) -> float | None:
     if "ratio" not in state:
         return None
     return parse_ratio(str(state["ratio"]))
+
+
+def read_project_export_width(path: Path) -> int | None:
+    """Read a saved export width, returning ``None`` for legacy projects."""
+    with path.open(encoding="utf-8") as stream:
+        state = json.load(stream)
+    if "export_width_pixels" not in state:
+        return None
+    width = int(state["export_width_pixels"])
+    if width <= 0:
+        raise ValueError("export width must be positive")
+    return width
+
+
+def export_dimensions(width: int, ratio: float) -> tuple[int, int]:
+    if width <= 0:
+        raise ValueError("export width must be positive")
+    return width, max(1, round(width / ratio))
 
 
 def image_paths(directories: list[Path], extra_paths: list[Path] | None = None) -> list[Path]:
@@ -391,6 +420,7 @@ class CropperWindow(QMainWindow):
         week_codes: list[str],
         work_path: Path | None = None,
         ratio: float = TARGET_RATIO,
+        export_width_pixels: int = DEFAULT_EXPORT_WIDTH_PIXELS,
     ) -> None:
         super().__init__()
         self.setWindowTitle("Calendar image cropper")
@@ -400,6 +430,7 @@ class CropperWindow(QMainWindow):
         self.week_codes = week_codes
         self.work_path = work_path
         self.ratio = ratio
+        self.export_width_pixels = export_width_pixels
         self.extra_paths: list[Path] = []
         self.available_paths: list[Path] = []
         self.items: list[WorkImage] = []
@@ -425,6 +456,7 @@ class CropperWindow(QMainWindow):
             ("Add files", self.add_files),
             ("Output folder", self.choose_output_dir),
             ("Crop ratio", self.choose_ratio),
+            ("Export width", self.choose_export_width),
             ("Load project", self.choose_load_work),
             ("Save work", self.choose_save_work),
             ("Save all", self.save_all),
@@ -438,7 +470,10 @@ class CropperWindow(QMainWindow):
         toolbar.addWidget(hint)
         self.ratio_label = QLabel()
         toolbar.addWidget(self.ratio_label)
+        self.export_width_label = QLabel()
+        toolbar.addWidget(self.export_width_label)
         self._refresh_ratio_label()
+        self._refresh_export_width_label()
 
         self.available_list = QListWidget()
         self.available_list.currentItemChanged.connect(self.available_selected)
@@ -590,6 +625,23 @@ class CropperWindow(QMainWindow):
 
     def _refresh_ratio_label(self) -> None:
         self.ratio_label.setText(f"Crop ratio: {ratio_text(self.ratio)}")
+
+    def _refresh_export_width_label(self) -> None:
+        self.export_width_label.setText(f"Export width: {self.export_width_pixels}px")
+
+    def choose_export_width(self) -> None:
+        width, accepted = QInputDialog.getInt(
+            self,
+            "Export width",
+            "Width in pixels for exported images:",
+            value=self.export_width_pixels,
+            min=1,
+            max=100000,
+        )
+        if accepted and width != self.export_width_pixels:
+            self.export_width_pixels = width
+            self.regions_dirty = True
+            self._refresh_export_width_label()
 
     def choose_ratio(self) -> None:
         value, accepted = QInputDialog.getText(
@@ -784,6 +836,7 @@ class CropperWindow(QMainWindow):
         state = {
             "version": WORK_VERSION,
             "ratio": self.ratio,
+            "export_width_pixels": self.export_width_pixels,
             "input_dirs": [str(directory) for directory in self.input_dirs],
             "extra_paths": [str(path) for path in self.extra_paths],
             "pending_crops": {
@@ -820,6 +873,11 @@ class CropperWindow(QMainWindow):
             if state.get("version") != WORK_VERSION:
                 raise ValueError(f"unsupported work version: {state.get('version')}")
             saved_ratio = parse_ratio(str(state.get("ratio", ratio_text(self.ratio))))
+            saved_export_width = int(
+                state.get("export_width_pixels", self.export_width_pixels)
+            )
+            if saved_export_width <= 0:
+                raise ValueError("export width must be positive")
             saved_input_dirs = [Path(directory).resolve() for directory in state["input_dirs"]]
             saved_output_dir = Path(state["output_dir"]).expanduser().resolve()
             saved_extra_paths = [
@@ -875,6 +933,7 @@ class CropperWindow(QMainWindow):
                     return
             self.input_dirs = saved_input_dirs
             self.output_dir = saved_output_dir
+            self.export_width_pixels = saved_export_width
             self.extra_paths = saved_extra_paths
             self.pending_crops = saved_pending_crops
             self.week_codes = saved_week_codes
@@ -889,6 +948,7 @@ class CropperWindow(QMainWindow):
             self.items = saved_items
             self.work_path = path
             self.regions_dirty = False
+            self._refresh_export_width_label()
             self._refresh_available()
             self._refresh_selected()
             if self.items:
@@ -907,7 +967,9 @@ class CropperWindow(QMainWindow):
                 with Image.open(item.path) as source:
                     image = ImageOps.exif_transpose(source)
                     crop = item.crop or self.default_crop(image, self.ratio)
-                    image.crop(crop).convert("RGB").save(
+                    cropped = image.crop(crop)
+                    size = export_dimensions(self.export_width_pixels, self.ratio)
+                    cropped.resize(size, Image.Resampling.LANCZOS).convert("RGB").save(
                         self.output_dir / item.output_name, quality=95
                     )
         except OSError as error:
@@ -952,6 +1014,12 @@ def parse_args() -> argparse.Namespace:
         help="load a saved work/project JSON file at startup",
     )
     parser.add_argument("--ratio", type=parse_ratio, help="crop ratio, for example 3:2")
+    parser.add_argument(
+        "--export-width",
+        type=positive_int,
+        default=DEFAULT_EXPORT_WIDTH_PIXELS,
+        help=f"export width in pixels (default: {DEFAULT_EXPORT_WIDTH_PIXELS})",
+    )
     return parser.parse_args()
 
 
@@ -982,7 +1050,25 @@ def main() -> None:
                 initial_ratio = parse_ratio(value)
             except ValueError as error:
                 QMessageBox.warning(None, "Invalid crop ratio", str(error))
-    window = CropperWindow(input_dirs, args.output, week_codes, args.work, initial_ratio)
+    if args.work and args.work.is_file():
+        try:
+            initial_export_width = (
+                read_project_export_width(args.work) or args.export_width
+            )
+        except (OSError, ValueError, json.JSONDecodeError) as error:
+            raise SystemExit(
+                f"cannot read project export width from {args.work}: {error}"
+            ) from error
+    else:
+        initial_export_width = args.export_width
+    window = CropperWindow(
+        input_dirs,
+        args.output,
+        week_codes,
+        args.work,
+        initial_ratio,
+        initial_export_width,
+    )
     window.show()
     raise SystemExit(app.exec())
 

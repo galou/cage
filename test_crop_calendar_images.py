@@ -6,8 +6,10 @@ from PIL import Image
 
 from crop_calendar_images import (
     crop_box_for_drag,
+    export_dimensions,
     move_crop,
     parse_ratio,
+    read_project_export_width,
     read_project_ratio,
     resize_crop,
     suggest_ratio,
@@ -32,6 +34,15 @@ class CropBoxTests(unittest.TestCase):
             path = Path(directory) / "project.json"
             path.write_text('{"ratio": 1.3333333333333333}')
             self.assertAlmostEqual(read_project_ratio(path), 4 / 3)
+
+    def test_export_dimensions_follow_ratio(self):
+        self.assertEqual(export_dimensions(1456, 3 / 2), (1456, 971))
+
+    def test_read_project_export_width(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "project.json"
+            path.write_text('{"export_width_pixels": 1200}')
+            self.assertEqual(read_project_export_width(path), 1200)
 
     def test_crop_is_three_to_two_and_inside_image(self):
         box = crop_box_for_drag((0, 0), (1000, 1000), (1600, 1000))
