@@ -8,6 +8,7 @@ from crop_calendar_images import (
     crop_box_for_drag,
     move_crop,
     parse_ratio,
+    read_project_ratio,
     resize_crop,
     suggest_ratio,
 )
@@ -25,6 +26,12 @@ class CropBoxTests(unittest.TestCase):
             Image.new("RGB", (900, 600)).save(root / "landscape-b.jpg")
             Image.new("RGB", (800, 800)).save(root / "square.jpg")
             self.assertEqual(suggest_ratio(list(root.iterdir())), 1.5)
+
+    def test_read_project_ratio(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "project.json"
+            path.write_text('{"ratio": 1.3333333333333333}')
+            self.assertAlmostEqual(read_project_ratio(path), 4 / 3)
 
     def test_crop_is_three_to_two_and_inside_image(self):
         box = crop_box_for_drag((0, 0), (1000, 1000), (1600, 1000))

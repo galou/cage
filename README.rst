@@ -75,8 +75,18 @@ It provides three panes:
 ``Save all`` writes ``week-YYYY-WW.jpg`` files to ``OUTPUT_DIR``.  The cropper
 does not modify originals.  ``Save work`` stores input folders, added files,
 the output folder, selected image paths, ordering, and crop rectangles in a
-JSON file.  ``Load work`` restores that state.  Without
+JSON project file.  ``Load project`` restores that state and automatically
+adds the directories containing its referenced images, so a project can be
+opened directly without passing source directories.  For example:
+
+.. code-block:: console
+
+   python3 crop_calendar_images.py --project calendar-images.json
+
+Without
 ``--calendar-data``, use ``--year`` to create 52 sequential weekly slots.
+When ``--project`` is used, its saved crop ratio is loaded before any image
+analysis and takes precedence over the input images.
 
 The crop ratio can be supplied explicitly, for example
 ``--ratio 3:2``.  If omitted, the application analyzes the input image
@@ -99,6 +109,9 @@ Keyboard shortcuts
 - ``Ctrl+O``: load work
 - ``+`` / ``-`` / ``0``: zoom in, zoom out, or fit the image
 - ``R``: reset the current crop to the default region
+
+When closing the application with unsaved crop-region changes, a dialog lets
+you save the work file, discard the changes, or cancel closing.
 
 Data files
 ----------

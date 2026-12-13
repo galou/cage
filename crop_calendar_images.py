@@ -14,7 +14,16 @@ import sys
 
 from PIL import Image, ImageOps
 from PyQt6.QtCore import QPointF, QRectF, Qt, pyqtSignal
-from PyQt6.QtGui import QColor, QImage, QKeySequence, QPainter, QPen, QPixmap, QShortcut
+from PyQt6.QtGui import (
+    QColor,
+    QCloseEvent,
+    QImage,
+    QKeySequence,
+    QPainter,
+    QPen,
+    QPixmap,
+    QShortcut,
+)
 from PyQt6.QtWidgets import (
     QApplication,
     QFileDialog,
@@ -167,6 +176,15 @@ def read_week_codes(calendar_data: Path | None, year: int) -> list[str]:
         with calendar_data.open(newline="", encoding="utf-8") as stream:
             return [row["code"] for row in csv.DictReader(stream) if row.get("code")]
     return [f"{year}-{week:02d}" for week in range(1, 53)]
+
+
+def read_project_ratio(path: Path) -> float | None:
+    """Read a saved project ratio, returning ``None`` for legacy projects."""
+    with path.open(encoding="utf-8") as stream:
+        state = json.load(stream)
+    if "ratio" not in state:
+        return None
+    return parse_ratio(str(state["ratio"]))
 
 
 def image_paths(directories: list[Path], extra_paths: list[Path] | None = None) -> list[Path]:
@@ -386,6 +404,7 @@ class CropperWindow(QMainWindow):
         self.available_paths: list[Path] = []
         self.items: list[WorkImage] = []
         self.pending_crops: dict[Path, tuple[int, int, int, int]] = {}
+        self.regions_dirty = False
         self.current_path: Path | None = None
         self.current_image: Image.Image | None = None
         self._build_ui()
@@ -405,7 +424,7 @@ class CropperWindow(QMainWindow):
             ("Add files", self.add_files),
             ("Output folder", self.choose_output_dir),
             ("Crop ratio", self.choose_ratio),
-            ("Load work", self.choose_load_work),
+            ("Load project", self.choose_load_work),
             ("Save work", self.choose_save_work),
             ("Save all", self.save_all),
         ):
@@ -604,6 +623,7 @@ class CropperWindow(QMainWindow):
         for item in self.items:
             item.custom_crop = False
             item.crop = self._default_crop_for_path(item.path)
+        self.regions_dirty = True
         self._refresh_ratio_label()
         if self.current_path:
             self.show_path(self.current_path)
@@ -696,6 +716,7 @@ class CropperWindow(QMainWindow):
         removed = self.work_image(path)
         if removed and removed.custom_crop and removed.crop:
             self.pending_crops[path] = removed.crop
+            self.regions_dirty = True
         self.items = [work_image for work_image in self.items if work_image.path != path]
         self._renumber_outputs()
         self._refresh_selected()
@@ -723,6 +744,7 @@ class CropperWindow(QMainWindow):
                 work_image.custom_crop = True
             else:
                 self.pending_crops[self.current_path] = crop
+            self.regions_dirty = True
             self._update_available_indicator(self.current_path)
 
     def reset_current_crop(self) -> None:
@@ -735,6 +757,7 @@ class CropperWindow(QMainWindow):
             work_image.custom_crop = False
         else:
             self.pending_crops.pop(self.current_path, None)
+        self.regions_dirty = True
         self.crop_canvas.set_image(self.current_image, crop)
         self._update_available_indicator(self.current_path)
 
@@ -743,14 +766,15 @@ class CropperWindow(QMainWindow):
         if path:
             self.load_work(Path(path))
 
-    def choose_save_work(self) -> None:
+    def choose_save_work(self) -> bool:
         path, _ = QFileDialog.getSaveFileName(
             self, "Save work", filter="JSON work files (*.json)"
         )
         if path:
-            self.save_work(Path(path))
+            return self.save_work(Path(path))
+        return False
 
-    def save_work(self, path: Path | None = None) -> None:
+    def save_work(self, path: Path | None = None) -> bool:
         path = path or self.work_path
         if not path:
             return self.choose_save_work()
@@ -774,9 +798,18 @@ class CropperWindow(QMainWindow):
                 for item in self.items
             ],
         }
-        path.write_text(json.dumps(state, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        try:
+            path.write_text(
+                json.dumps(state, indent=2, ensure_ascii=False) + "\n",
+                encoding="utf-8",
+            )
+        except OSError as error:
+            QMessageBox.critical(self, "Cannot save work", f"{path}\n\n{error}")
+            return False
         self.work_path = path
+        self.regions_dirty = False
         self.statusBar().showMessage(f"Saved work to {path}", 5000)
+        return True
 
     def load_work(self, path: Path) -> None:
         try:
@@ -803,6 +836,15 @@ class CropperWindow(QMainWindow):
                 )
                 for item in state["images"]
             ]
+            referenced_paths = [
+                item.path for item in saved_items
+            ] + list(saved_pending_crops) + saved_extra_paths
+            saved_input_dirs.extend(
+                path.parent
+                for path in referenced_paths
+                if path.parent.is_dir()
+            )
+            saved_input_dirs = list(dict.fromkeys(saved_input_dirs))
             legacy_items = state.get("images", [])
             if legacy_items and "custom_crop" not in legacy_items[0]:
                 for item in saved_items:
@@ -843,6 +885,7 @@ class CropperWindow(QMainWindow):
                     item.crop = None
             self.items = saved_items
             self.work_path = path
+            self.regions_dirty = False
             self._refresh_available()
             self._refresh_selected()
             if self.items:
@@ -869,6 +912,28 @@ class CropperWindow(QMainWindow):
             return
         self.statusBar().showMessage(f"Saved {len(self.items)} picture(s) to {self.output_dir}", 5000)
 
+    def closeEvent(self, event: QCloseEvent) -> None:
+        if not self.regions_dirty:
+            event.accept()
+            return
+        dialog = QMessageBox(self)
+        dialog.setWindowTitle("Unsaved crop regions")
+        dialog.setText("There are crop-region changes that have not been saved.")
+        save_button = dialog.addButton("Save work", QMessageBox.ButtonRole.AcceptRole)
+        dialog.addButton("Discard", QMessageBox.ButtonRole.DestructiveRole)
+        cancel_button = dialog.addButton("Cancel", QMessageBox.ButtonRole.RejectRole)
+        dialog.exec()
+        clicked = dialog.clickedButton()
+        if clicked is save_button:
+            if self.save_work():
+                event.accept()
+            else:
+                event.ignore()
+        elif clicked is cancel_button:
+            event.ignore()
+        else:
+            event.accept()
+
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
@@ -876,7 +941,13 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--output", type=Path, default=Path("images"), help="output directory")
     parser.add_argument("--calendar-data", type=Path, help="calendar_data.csv defining week slots")
     parser.add_argument("--year", type=int, default=date.today().year, help="year when no CSV is given")
-    parser.add_argument("--work", type=Path, help="load a saved work JSON file at startup")
+    parser.add_argument(
+        "--work",
+        "--project",
+        dest="work",
+        type=Path,
+        help="load a saved work/project JSON file at startup",
+    )
     parser.add_argument("--ratio", type=parse_ratio, help="crop ratio, for example 3:2")
     return parser.parse_args()
 
@@ -888,8 +959,15 @@ def main() -> None:
         raise SystemExit("none of the source paths are directories")
     week_codes = read_week_codes(args.calendar_data, args.year)
     app = QApplication(sys.argv)
-    initial_ratio = args.ratio or suggest_ratio(image_paths(input_dirs))
-    if args.ratio is None:
+    if args.work and args.work.is_file():
+        try:
+            initial_ratio = read_project_ratio(args.work)
+        except (OSError, ValueError, json.JSONDecodeError) as error:
+            raise SystemExit(f"cannot read project ratio from {args.work}: {error}") from error
+    else:
+        initial_ratio = None
+    initial_ratio = initial_ratio or args.ratio or suggest_ratio(image_paths(input_dirs))
+    if args.work is None and args.ratio is None:
         value, accepted = QInputDialog.getText(
             None,
             "Crop ratio",
