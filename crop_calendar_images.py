@@ -410,6 +410,7 @@ class CropperWindow(QMainWindow):
         self._build_ui()
         self._install_shortcuts()
         self._refresh_available()
+        self._refresh_selected()
         if work_path and work_path.is_file():
             self.load_work(work_path)
 
@@ -457,7 +458,8 @@ class CropperWindow(QMainWindow):
 
         selected_panel = QWidget()
         selected_layout = QVBoxLayout(selected_panel)
-        selected_layout.addWidget(QLabel("Chosen pictures"))
+        self.selected_label = QLabel()
+        selected_layout.addWidget(self.selected_label)
         selected_layout.addWidget(self.selected_list)
         selected_buttons = QHBoxLayout()
         for label, callback in (
@@ -546,6 +548,7 @@ class CropperWindow(QMainWindow):
 
     def _refresh_selected(self) -> None:
         current = self.current_path
+        self.selected_label.setText(f"Chosen pictures ({len(self.items)}/{len(self.week_codes)})")
         self.selected_list.clear()
         for work_image in self.items:
             item = QListWidgetItem(f"{work_image.output_name}  ←  {work_image.path.name}")
