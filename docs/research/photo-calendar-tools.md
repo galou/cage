@@ -85,3 +85,23 @@ the project's 3:2 landscape crop, and writes the established
 `week-YYYY-WW.jpg` names. The next robust increment should persist a crop
 manifest and report missing, duplicate, and low-resolution assignments before
 export.
+
+## PDF page-builder implementation references
+
+The page-builder application keeps `pdfjam` as the booklet-imposition tool.
+Its upstream documentation lists the booklet and page-layout options used by
+the existing CMake pipeline:
+[pdfjam options](https://github.com/pdfjam/pdfjam#comprehensive-list-of-options).
+
+For applications that need to create blank PDF pages rather than merely
+assemble existing files, `pypdf` exposes `PdfWriter.add_blank_page` in its
+official API:
+[PdfWriter API](https://pypdf.readthedocs.io/en/stable/modules/PdfWriter.html).
+The current builder intentionally does not create blank pages, because every
+manual slot must be assigned a concrete A5 PDF by the user.
+
+Inkscape documents PDF import/export and page-selection options in its
+upstream command-line manual:
+[Inkscape command-line manual](https://inkscape.org/doc/inkscape-man.html).
+The builder uses the configured Inkscape executable to render the selected
+PDF page for the Qt preview.

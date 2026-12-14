@@ -25,6 +25,10 @@ Requirements
 The image cropper additionally requires Pillow and PyQt6.  The included
 ``pixi.toml`` installs these Python packages.
 
+The PDF page builder is a PyQt6 application and uses the configured
+``pdfjam`` and ``inkscape`` executables.  Both default to those names on
+``PATH``.
+
 How the calendar is generated
 -----------------------------
 
@@ -161,6 +165,39 @@ From a private calendar directory containing the inputs and copied templates:
 For quick inspection before imposition, build ``calendar.pdf-single_page``.
 The exact template and manually-created page list are configured in the
 project's ``CMakeLists.txt``.
+
+PDF page builder
+----------------
+
+For users who do not want to edit CMake, ``calendar_pdf_builder.py`` provides
+a graphical way to add the manual PDF pages around the pages described by
+``calendar_data.csv``.  It keeps the existing CMake workflow available; the
+builder is an alternative, not a replacement.
+
+Start it with:
+
+.. code-block:: console
+
+   python3 /path/to/cage/calendar_pdf_builder.py \
+       --calendar-data calendar_data.csv
+
+The application lists the required manual A5 pages before the first generated
+page and after the last one.  The trailing page count is rounded up so the
+complete calendar has a multiple of four A5 pages.  Select a page, choose
+**Add PDF for page**, and the assigned PDF is previewed with Inkscape.
+**Add 4 pages** extends the end of the calendar; **Remove last 4 pages**
+removes those slots after a warning, including a warning when assigned files
+would be removed.  Generation is refused while any required page is missing.
+
+**Generate preview** creates the single-page PDF.  **Generate final** creates
+the landscape booklet PDF.  **Save project** stores the CSV path, page
+assignments, and executable paths in JSON.  A project can be reopened with:
+
+.. code-block:: console
+
+   python3 /path/to/cage/calendar_pdf_builder.py --project calendar-pdf.json
+
+The executable paths can be overridden with ``--pdfjam`` and ``--inkscape``.
 
 Managing images with links
 --------------------------

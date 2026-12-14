@@ -19,8 +19,10 @@ pyqt6 = ">=6.6"
 
 [tasks]
 test = "python -m unittest discover -v"
-compile = "python -m py_compile crop_calendar_images.py csvcalendar.py generate_csv.py generate_holidays_cz.py generate_holidays_fr.py"
+compile = "python -m py_compile calendar_pdf_builder.py crop_calendar_images.py csvcalendar.py generate_csv.py generate_holidays_cz.py generate_holidays_fr.py"
 crop-help = "python crop_calendar_images.py --help"
+calendar-pdf-help = "python calendar_pdf_builder.py --help"
+calendar-pdf = "python calendar_pdf_builder.py"
 
 # Inkscape, the inkscape_generator extension, and pdfjam are external
 # requirements of the full PDF pipeline.  They are not currently available
