@@ -72,8 +72,8 @@ It provides three panes:
   zoom, drag one of the four corners to resize the crop while preserving the
   configured ratio, and right-drag inside the crop to move it.
 
-``Save all`` writes ``week-YYYY-WW.jpg`` files to ``OUTPUT_DIR``.  The cropper
-does not modify originals.  ``Save work`` stores input folders, added files,
+``Save pictures`` writes ``week-YYYY-WW.jpg`` files to ``OUTPUT_DIR``.  The cropper
+does not modify originals.  ``Save project`` stores input folders, added files,
 the output folder, selected image paths, ordering, and crop rectangles in a
 JSON project file.  ``Load project`` restores that state and automatically
 adds the directories containing its referenced images, so a project can be
@@ -110,7 +110,7 @@ Keyboard shortcuts
 - ``Enter``: add the selected input image
 - ``Delete``: remove the selected chosen image
 - ``Ctrl+Up`` / ``Ctrl+Down``: reorder the chosen image
-- ``Ctrl+S``: save work; ``Ctrl+Shift+S``: save all images
+- ``Ctrl+S``: save project; ``Ctrl+Shift+S``: save pictures
 - ``Ctrl+O``: load work
 - ``+`` / ``-`` / ``0``: zoom in, zoom out, or fit the image
 - ``R``: reset the current crop to the default region

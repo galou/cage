@@ -10,6 +10,7 @@ from datetime import date
 from fractions import Fraction
 import json
 from pathlib import Path
+import random
 import sys
 
 from PIL import Image, ImageOps
@@ -458,8 +459,8 @@ class CropperWindow(QMainWindow):
             ("Crop ratio", self.choose_ratio),
             ("Export width", self.choose_export_width),
             ("Load project", self.choose_load_work),
-            ("Save work", self.choose_save_work),
-            ("Save all", self.save_all),
+            ("Save project", self.choose_save_work),
+            ("Save pictures", self.save_all),
         ):
             button = QPushButton(label)
             button.clicked.connect(callback)
@@ -501,6 +502,7 @@ class CropperWindow(QMainWindow):
             ("Remove", self.remove_selected),
             ("Up", lambda: self.move_selected(-1)),
             ("Down", lambda: self.move_selected(1)),
+            ("Random", self.randomize_selected),
         ):
             button = QPushButton(label)
             button.clicked.connect(callback)
@@ -787,6 +789,16 @@ class CropperWindow(QMainWindow):
         self._refresh_selected()
         self.selected_list.setCurrentRow(new_row)
 
+    def randomize_selected(self) -> None:
+        if len(self.items) < 2:
+            return
+        current_path = self.current_path
+        random.shuffle(self.items)
+        self._renumber_outputs()
+        self._refresh_selected()
+        if current_path:
+            self._select_path(self.selected_list, current_path)
+
     def _renumber_outputs(self) -> None:
         for index, item in enumerate(self.items):
             item.output_name = f"week-{self.week_codes[index]}.jpg"
@@ -823,7 +835,7 @@ class CropperWindow(QMainWindow):
 
     def choose_save_work(self) -> bool:
         path, _ = QFileDialog.getSaveFileName(
-            self, "Save work", filter="JSON work files (*.json)"
+            self, "Save project", filter="JSON project files (*.json)"
         )
         if path:
             return self.save_work(Path(path))
@@ -860,7 +872,7 @@ class CropperWindow(QMainWindow):
                 encoding="utf-8",
             )
         except OSError as error:
-            QMessageBox.critical(self, "Cannot save work", f"{path}\n\n{error}")
+            QMessageBox.critical(self, "Cannot save project", f"{path}\n\n{error}")
             return False
         self.work_path = path
         self.regions_dirty = False
@@ -984,7 +996,9 @@ class CropperWindow(QMainWindow):
         dialog = QMessageBox(self)
         dialog.setWindowTitle("Unsaved crop regions")
         dialog.setText("There are crop-region changes that have not been saved.")
-        save_button = dialog.addButton("Save work", QMessageBox.ButtonRole.AcceptRole)
+        save_button = dialog.addButton(
+            "Save project", QMessageBox.ButtonRole.AcceptRole
+        )
         dialog.addButton("Discard", QMessageBox.ButtonRole.DestructiveRole)
         cancel_button = dialog.addButton("Cancel", QMessageBox.ButtonRole.RejectRole)
         dialog.exec()
