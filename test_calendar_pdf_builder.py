@@ -6,6 +6,7 @@ from calendar_pdf_builder import (
     DEFAULT_INKSCAPE,
     DEFAULT_PDFJAM,
     generated_page_numbers,
+    generated_pdf_path,
     generator_command,
     project_data,
     preview_command,
@@ -32,6 +33,12 @@ class CalendarPdfBuilderTests(unittest.TestCase):
         command = generator_command("generator.py", Path("template.svg"), Path("calendar_data.csv"), "p%VAR_page_left%-gen.pdf")
         self.assertIn("--output-pattern=p%VAR_page_left%-gen.pdf", command)
         self.assertEqual(command[-1], "template.svg")
+
+    def test_generated_pdf_path_supports_unpadded_generator_output(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "p8-gen.pdf"
+            path.touch()
+            self.assertEqual(generated_pdf_path(Path(directory), 8), path)
 
     def test_project_uses_configured_tools(self):
         data = project_data(Path("calendar_data.csv"), {1: Path("cover.pdf")}, DEFAULT_PDFJAM, DEFAULT_INKSCAPE)

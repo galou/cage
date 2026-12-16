@@ -100,6 +100,14 @@ def generator_command(
     ]
 
 
+def generated_pdf_path(directory: Path, page: int) -> Path:
+    """Find the generator's padded or unpadded output filename."""
+    padded = directory / f"p{page:03d}-gen.pdf"
+    if padded.is_file():
+        return padded
+    return directory / f"p{page}-gen.pdf"
+
+
 def project_data(
     calendar_data: Path,
     pages: dict[int, Path | None],
@@ -471,7 +479,7 @@ class PdfBuilder(QMainWindow):
                 return False
 
         self.generated_pages = {
-            page: output_directory / f"p{page:03d}-gen.pdf"
+            page: generated_pdf_path(output_directory, page)
             for page in self._generated_pages()
         }
         missing = [path for path in self.generated_pages.values() if not path.is_file()]
