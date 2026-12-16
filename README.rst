@@ -22,7 +22,7 @@ Requirements
 
 .. _`inkscape_generator`: https://github.com/galou/inkscape_generator
 
-The image cropper additionally requires Pillow and PyQt6.  The included
+The image cropper and PDF generator additionally require Pillow, NumPy, and PyQt6.  The included
 ``pixi.toml`` installs these Python packages.
 
 The PDF page builder is a PyQt6 application and uses the configured
@@ -184,20 +184,38 @@ Start it with:
 The application lists the required manual A5 pages before the first generated
 page and after the last one.  The trailing page count is rounded up so the
 complete calendar has a multiple of four A5 pages.  Select a page, choose
-**Add PDF for page**, and the assigned PDF is previewed with Inkscape.
+**Add PDF to page**, and the assigned PDF is previewed with Inkscape.
 **Add 4 pages** extends the end of the calendar; **Remove last 4 pages**
 removes those slots after a warning, including a warning when assigned files
 would be removed.  Generation is refused while any required page is missing.
 
 **Generate preview** creates the single-page PDF.  **Generate final** creates
 the landscape booklet PDF.  **Save project** stores the CSV path, page
-assignments, and executable paths in JSON.  A project can be reopened with:
+assignments, odd/even SVG templates, the Inkscape generator path, and
+executable paths in JSON.  The generated calendar pages between the manual
+pages are regenerated from both templates before either PDF is assembled.  A
+project can be reopened with:
 
 .. code-block:: console
 
    python3 /path/to/cage/calendar_pdf_builder.py --project calendar-pdf.json
 
 The executable paths can be overridden with ``--pdfjam`` and ``--inkscape``.
+
+``pdfjam`` needs the LaTeX ``pdfpages`` package.  When using the Pixi
+environment, make sure the system ``pdfjam`` and TeX executables are visible
+(``texlive-core`` is intentionally not installed by Pixi, because its
+minimal conda package does not include ``pdfpages.sty``).
+
+.. code-block:: console
+
+   command -v pdfjam
+   kpsewhich pdfpages.sty
+
+On Debian/Ubuntu, install the distribution package that provides
+``pdfpages.sty`` if the second command prints nothing.  An operating-system
+TeX package can be hidden when Pixi's incomplete TeX environment takes
+precedence on ``PATH``.
 
 Managing images with links
 --------------------------

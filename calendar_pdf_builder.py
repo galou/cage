@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import csv
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -30,9 +31,25 @@ from PyQt6.QtWidgets import (
 )
 
 
-WORK_VERSION = 1
+WORK_VERSION = 2
+SUPPORTED_WORK_VERSIONS = {1, 2}
 DEFAULT_PDFJAM = "pdfjam"
 DEFAULT_INKSCAPE = "inkscape"
+DEFAULT_INKEX_PATH = "/usr/share/inkscape/extensions"
+
+
+def default_generator_path() -> str:
+    candidates = [
+        Path.home() / ".config/inkscape/extensions/generator/generator.py",
+        Path(__file__).resolve().parent.parent / "inkscape_generator/generator.py",
+    ]
+    for candidate in candidates:
+        if candidate.is_file():
+            return str(candidate)
+    return str(candidates[0])
+
+
+DEFAULT_GENERATOR = default_generator_path()
 
 
 def read_calendar_page_range(path: Path) -> tuple[int, int]:
@@ -59,12 +76,41 @@ def required_page_numbers(first_page: int, last_page: int) -> list[int]:
     return list(range(1, first_page)) + list(range(last_page + 1, required_last + 1))
 
 
+def generated_page_numbers(first_page: int, last_page: int) -> list[int]:
+    return list(range(first_page, last_page + 1))
+
+
+def generator_command(
+    generator: str,
+    template: Path,
+    calendar_data: Path,
+    output_pattern: str,
+    extra_replacement: str = "",
+    python_executable: str | None = None,
+) -> list[str]:
+    return [
+        python_executable or sys.executable,
+        generator,
+        f"--data-file={calendar_data}",
+        "--var-type=name",
+        f"--extra-vars={extra_replacement}",
+        "--format=pdf",
+        f"--output-pattern={output_pattern}",
+        str(template),
+    ]
+
+
 def project_data(
     calendar_data: Path,
     pages: dict[int, Path | None],
     pdfjam: str,
     inkscape: str,
     extra_trailing_pages: int = 0,
+    template_even: str = "",
+    template_odd: str = "",
+    generator: str = DEFAULT_GENERATOR,
+    inkex_path: str = DEFAULT_INKEX_PATH,
+    extra_replacement: str = "",
 ) -> dict:
     return {
         "version": WORK_VERSION,
@@ -73,6 +119,11 @@ def project_data(
         "pdfjam": pdfjam,
         "inkscape": inkscape,
         "extra_trailing_pages": extra_trailing_pages,
+        "template_even": template_even,
+        "template_odd": template_odd,
+        "generator": generator,
+        "inkex_path": inkex_path,
+        "extra_replacement": extra_replacement,
     }
 
 
@@ -94,7 +145,7 @@ def preview_command(inkscape: str, source: Path, output: Path) -> list[str]:
 
 def read_project(path: Path) -> dict:
     data = json.loads(path.read_text(encoding="utf-8"))
-    if data.get("version") != WORK_VERSION:
+    if data.get("version") not in SUPPORTED_WORK_VERSIONS:
         raise ValueError(f"unsupported project version: {data.get('version')!r}")
     return data
 
@@ -110,9 +161,15 @@ class PdfBuilder(QMainWindow):
         self.project_path = project_path
         self.calendar_data: Path | None = None
         self.pages: dict[int, Path] = {}
+        self.generated_pages: dict[int, Path] = {}
         self.extra_trailing_pages = 0
         self.pdfjam = DEFAULT_PDFJAM
         self.inkscape = DEFAULT_INKSCAPE
+        self.template_even = ""
+        self.template_odd = ""
+        self.generator = DEFAULT_GENERATOR
+        self.inkex_path = DEFAULT_INKEX_PATH
+        self.extra_replacement = ""
         self.preview_path: Path | None = None
         self._temporary_directory = tempfile.TemporaryDirectory(prefix="calendar-pdf-")
         self._build_ui()
@@ -165,11 +222,23 @@ class PdfBuilder(QMainWindow):
         self.calendar_label = QLabel("No calendar data")
         self.pdfjam_edit = QLineEdit(self.pdfjam)
         self.inkscape_edit = QLineEdit(self.inkscape)
+        self.template_even_edit = QLineEdit(self.template_even)
+        self.template_odd_edit = QLineEdit(self.template_odd)
+        self.generator_edit = QLineEdit(self.generator)
+        self.inkex_path_edit = QLineEdit(self.inkex_path)
         self.pdfjam_edit.editingFinished.connect(self._tools_changed)
         self.inkscape_edit.editingFinished.connect(self._tools_changed)
+        self.template_even_edit.editingFinished.connect(self._templates_changed)
+        self.template_odd_edit.editingFinished.connect(self._templates_changed)
+        self.generator_edit.editingFinished.connect(self._templates_changed)
+        self.inkex_path_edit.editingFinished.connect(self._templates_changed)
         form.addRow("Calendar data:", self.calendar_label)
         form.addRow("pdfjam:", self.pdfjam_edit)
         form.addRow("Inkscape:", self.inkscape_edit)
+        form.addRow("Even template:", self.template_even_edit)
+        form.addRow("Odd template:", self.template_odd_edit)
+        form.addRow("Generator:", self.generator_edit)
+        form.addRow("inkex path:", self.inkex_path_edit)
         controls.addLayout(form)
 
         left = QWidget()
@@ -187,7 +256,8 @@ class PdfBuilder(QMainWindow):
     def set_calendar_data(self, path: Path) -> None:
         first, last = read_calendar_page_range(path)
         self.calendar_data = path.resolve()
-        required = required_page_numbers(first, last)
+        self.generated_pages.clear()
+        required = self._required_pages()
         self.pages = {page: self.pages[page] for page in required if page in self.pages}
         self.calendar_label.setText(f"{path} (generated pages {first}-{last})")
         self._update_page_list()
@@ -205,18 +275,37 @@ class PdfBuilder(QMainWindow):
             )
         return required
 
+    def _generated_pages(self) -> list[int]:
+        if not self.calendar_data:
+            return []
+        first, last = read_calendar_page_range(self.calendar_data)
+        return generated_page_numbers(first, last)
+
+    def _all_pages(self) -> list[int]:
+        if not self.calendar_data:
+            return []
+        return sorted(set(self._generated_pages() + self._required_pages()))
+
     def _update_page_list(self) -> None:
         current_page = self._current_page()
         self.page_list.clear()
-        for page in self._required_pages():
-            path = self.pages.get(page)
-            text = f"Page {page:03d} - {path.name if path else 'MISSING'}"
+        for page in self._all_pages():
+            path = self.pages.get(page) or self.generated_pages.get(page)
+            if page in self._generated_pages():
+                text = f"Page {page:03d} - GENERATED"
+                tooltip = (
+                    str(path) if path
+                    else "GENERATED, click on Generate preview or Generate final"
+                )
+            else:
+                text = f"Page {page:03d} - {path.name if path else 'MISSING'}"
+                tooltip = (
+                    str(path) if path
+                    else 'MISSING, click on "Add PDF to page" to add a page'
+                )
             item = QListWidgetItem(text)
             item.setData(Qt.ItemDataRole.UserRole, page)
-            item.setToolTip(
-                str(path) if path
-                else 'MISSING, click on "Add PDF to page" to add a page'
-            )
+            item.setToolTip(tooltip)
             self.page_list.addItem(item)
         if current_page is not None:
             self._select_page(current_page)
@@ -236,9 +325,13 @@ class PdfBuilder(QMainWindow):
         if not current:
             self.preview.setText("Select a page with an assigned PDF to preview it.")
             return
-        path = self.pages.get(current.data(Qt.ItemDataRole.UserRole))
+        page = current.data(Qt.ItemDataRole.UserRole)
+        path = self.pages.get(page) or self.generated_pages.get(page)
         if not path:
-            self.preview.setText("This page is missing a PDF.")
+            if page in self._generated_pages():
+                self.preview.setText("Generate the calendar pages to preview this page.")
+            else:
+                self.preview.setText("This page is missing a PDF.")
             return
         self._show_pdf(path)
 
@@ -312,8 +405,99 @@ class PdfBuilder(QMainWindow):
         self._update_page_list()
         self._set_dirty()
 
+    def _generate_calendar_pages(self) -> bool:
+        if not self.calendar_data:
+            return False
+        if not self.template_even or not self.template_odd:
+            QMessageBox.warning(
+                self,
+                "Missing templates",
+                "Specify both the even and odd SVG templates first.",
+            )
+            return False
+        templates = [
+            (Path(self.template_even).expanduser().resolve(), "p%VAR_page_left%-gen.pdf"),
+            (Path(self.template_odd).expanduser().resolve(), "p%VAR_page_right%-gen.pdf"),
+        ]
+        missing = [path for path, _pattern in templates if not path.is_file()]
+        if missing:
+            QMessageBox.warning(
+                self,
+                "Missing templates",
+                "Template files not found:\n" + "\n".join(map(str, missing)),
+            )
+            return False
+        generator = Path(self.generator).expanduser().resolve()
+        if not generator.is_file():
+            QMessageBox.warning(self, "Missing generator", f"Generator not found:\n{generator}")
+            return False
+
+        output_directory = Path(self._temporary_directory.name) / "generated"
+        output_directory.mkdir(exist_ok=True)
+        for path in output_directory.glob("p*-gen.pdf"):
+            path.unlink()
+        environment = os.environ.copy()
+        if self.inkex_path:
+            environment["PYTHONPATH"] = os.pathsep.join(
+                filter(None, [self.inkex_path, environment.get("PYTHONPATH", "")])
+            )
+        for template, output_pattern in templates:
+            command = generator_command(
+                self.generator,
+                template,
+                self.calendar_data,
+                output_pattern,
+                self.extra_replacement,
+                sys.executable,
+            )
+            try:
+                result = subprocess.run(
+                    command,
+                    cwd=output_directory,
+                    env=environment,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+            except OSError as error:
+                QMessageBox.critical(self, "Generation failed", str(error))
+                return False
+            if result.returncode:
+                QMessageBox.critical(
+                    self,
+                    "Generation failed",
+                    result.stderr.strip() or result.stdout.strip() or "Inkscape generator failed",
+                )
+                return False
+
+        self.generated_pages = {
+            page: output_directory / f"p{page:03d}-gen.pdf"
+            for page in self._generated_pages()
+        }
+        missing = [path for path in self.generated_pages.values() if not path.is_file()]
+        if missing:
+            QMessageBox.critical(
+                self,
+                "Generation failed",
+                "The generator did not create:\n" + "\n".join(map(str, missing)),
+            )
+            self.generated_pages.clear()
+            return False
+        self._update_page_list()
+        return True
+
+    def _ordered_page_paths(self) -> list[Path] | None:
+        paths = []
+        for page in self._all_pages():
+            path = self.pages.get(page) or self.generated_pages.get(page)
+            if not path or not path.is_file():
+                return None
+            paths.append(path)
+        return paths
+
     def _generate(self, booklet: bool) -> None:
         self._tools_changed()
+        self._templates_changed()
         if not self.calendar_data:
             QMessageBox.warning(self, "No calendar data", "Open calendar_data.csv first.")
             return
@@ -323,6 +507,12 @@ class PdfBuilder(QMainWindow):
         ]
         if missing:
             QMessageBox.warning(self, "Missing pages", "Assign PDFs for: " + ", ".join(map(str, missing)))
+            return
+        if not self._generate_calendar_pages():
+            return
+        page_paths = self._ordered_page_paths()
+        if not page_paths:
+            QMessageBox.critical(self, "Generation failed", "No complete page list is available.")
             return
         output, _ = QFileDialog.getSaveFileName(
             self,
@@ -335,14 +525,20 @@ class PdfBuilder(QMainWindow):
         command = [self.pdfjam, "--vanilla", "--rotateoversize", "false", "--quiet"]
         if booklet:
             command += ["--booklet", "true", "--landscape"]
-        command += ["--outfile", output] + [str(self.pages[page]) for page in self._required_pages()]
+        command += ["--outfile", output] + [str(path) for path in page_paths]
         try:
             result = subprocess.run(command, capture_output=True, text=True, check=False)
         except OSError as error:
             QMessageBox.critical(self, "Generation failed", str(error))
             return
         if result.returncode:
-            QMessageBox.critical(self, "Generation failed", result.stderr.strip() or "pdfjam failed")
+            error = result.stderr.strip() or "pdfjam failed"
+            if "pdfpages.sty is not installed" in error:
+                error += (
+                    "\n\nThe active TeX environment does not contain pdfpages.sty. "
+                    "Check with: kpsewhich pdfpages.sty"
+                )
+            QMessageBox.critical(self, "Generation failed", error)
             return
         self.statusBar().showMessage(f"Generated {output}")
 
@@ -368,6 +564,7 @@ class PdfBuilder(QMainWindow):
 
     def save_project(self) -> None:
         self._tools_changed()
+        self._templates_changed()
         if not self.project_path or not self.calendar_data:
             return self.save_project_as()
         write_project(
@@ -378,6 +575,11 @@ class PdfBuilder(QMainWindow):
                 self.pdfjam,
                 self.inkscape,
                 self.extra_trailing_pages,
+                self.template_even,
+                self.template_odd,
+                self.generator,
+                self.inkex_path,
+                self.extra_replacement,
             ),
         )
         self.setWindowModified(False)
@@ -394,15 +596,43 @@ class PdfBuilder(QMainWindow):
             calendar_data = Path(data["calendar_data"])
             if not calendar_data.is_absolute():
                 calendar_data = (path.parent / calendar_data).resolve()
-            pages = {int(page): Path(value) for page, value in data["pages"].items() if value}
+            def resolve_path(value: str) -> Path:
+                path_value = Path(value).expanduser()
+                return path_value if path_value.is_absolute() else (path.parent / path_value).resolve()
+
+            pages = {
+                int(page): resolve_path(value)
+                for page, value in data["pages"].items()
+                if value
+            }
             self.pdfjam = data.get("pdfjam", DEFAULT_PDFJAM)
             self.inkscape = data.get("inkscape", DEFAULT_INKSCAPE)
+            self.template_even = data.get("template_even", "")
+            self.template_odd = data.get("template_odd", "")
+            self.generator = data.get("generator", DEFAULT_GENERATOR)
+            self.inkex_path = data.get("inkex_path", DEFAULT_INKEX_PATH)
+            self.extra_replacement = data.get("extra_replacement", "")
+            if not self.template_even:
+                candidate = path.parent / "template-even-fr.svg"
+                if candidate.is_file():
+                    self.template_even = str(candidate)
+            if not self.template_odd:
+                candidate = path.parent / "template-odd-fr.svg"
+                if candidate.is_file():
+                    self.template_odd = str(candidate)
+            self.template_even = str(resolve_path(self.template_even)) if self.template_even else ""
+            self.template_odd = str(resolve_path(self.template_odd)) if self.template_odd else ""
+            self.generator = str(resolve_path(self.generator))
             self.project_path = path.resolve()
             self.pages = pages
             self.extra_trailing_pages = int(data.get("extra_trailing_pages", 0))
             self.set_calendar_data(calendar_data)
             self.pdfjam_edit.setText(self.pdfjam)
             self.inkscape_edit.setText(self.inkscape)
+            self.template_even_edit.setText(self.template_even)
+            self.template_odd_edit.setText(self.template_odd)
+            self.generator_edit.setText(self.generator)
+            self.inkex_path_edit.setText(self.inkex_path)
             self.statusBar().showMessage(f"Loaded {path}")
             self.setWindowModified(False)
         except (KeyError, OSError, TypeError, ValueError, json.JSONDecodeError) as error:
@@ -419,6 +649,13 @@ class PdfBuilder(QMainWindow):
     def _tools_changed(self) -> None:
         self.pdfjam = self.pdfjam_edit.text().strip() or DEFAULT_PDFJAM
         self.inkscape = self.inkscape_edit.text().strip() or DEFAULT_INKSCAPE
+        self._set_dirty()
+
+    def _templates_changed(self) -> None:
+        self.template_even = self.template_even_edit.text().strip()
+        self.template_odd = self.template_odd_edit.text().strip()
+        self.generator = self.generator_edit.text().strip() or DEFAULT_GENERATOR
+        self.inkex_path = self.inkex_path_edit.text().strip() or DEFAULT_INKEX_PATH
         self._set_dirty()
 
     def _set_dirty(self) -> None:

@@ -9,13 +9,16 @@ python = ">=3.10,<3.14"
 tk = "*"
 cmake = ">=3.10"
 gawk = "*"
+lxml = "*"
+numpy = ">=1.26"
 poppler = "*"
-texlive-core = "*"
 
 [pypi-dependencies]
 calendra = "*"
+cssselect = "*"
 pillow = ">=10"
 pyqt6 = ">=6.6"
+tinycss2 = "*"
 
 [tasks]
 test = "python -m unittest discover -v"

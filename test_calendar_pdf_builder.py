@@ -5,6 +5,8 @@ import unittest
 from calendar_pdf_builder import (
     DEFAULT_INKSCAPE,
     DEFAULT_PDFJAM,
+    generated_page_numbers,
+    generator_command,
     project_data,
     preview_command,
     read_calendar_page_range,
@@ -22,6 +24,14 @@ class CalendarPdfBuilderTests(unittest.TestCase):
     def test_required_pages_are_before_and_after_and_multiple_of_four(self):
         self.assertEqual(required_page_numbers(8, 117), [1, 2, 3, 4, 5, 6, 7, 118, 119, 120])
         self.assertEqual(max(required_page_numbers(8, 117)), 120)
+
+    def test_generated_pages_cover_calendar_data_range(self):
+        self.assertEqual(generated_page_numbers(8, 129), list(range(8, 130)))
+
+    def test_generator_command_uses_page_output_pattern(self):
+        command = generator_command("generator.py", Path("template.svg"), Path("calendar_data.csv"), "p%VAR_page_left%-gen.pdf")
+        self.assertIn("--output-pattern=p%VAR_page_left%-gen.pdf", command)
+        self.assertEqual(command[-1], "template.svg")
 
     def test_project_uses_configured_tools(self):
         data = project_data(Path("calendar_data.csv"), {1: Path("cover.pdf")}, DEFAULT_PDFJAM, DEFAULT_INKSCAPE)
